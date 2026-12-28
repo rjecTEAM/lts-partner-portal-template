@@ -42,7 +42,13 @@
     ],
     "upstreamSecrets": {
       "azureGatewayMode": ["AZURE_MCP_GATEWAY_URL", "AZURE_MCP_API_KEY"],
-      "directClearStarMode": ["CS_BOID", "CS_AURORA_USER", "CS_AURORA_PASS", "CS_GATEWAY_BASE_URL"]
+      "directOAuthServiceAccountMode": [
+        "CS_BOID",
+        "CS_GATEWAY_BASE_URL",
+        "CS_AURORA_CLIENT_ID",
+        "CS_AURORA_CLIENT_SECRET"
+      ],
+      "directLegacyBasicMode": ["CS_BOID", "CS_AURORA_USER", "CS_AURORA_PASS", "CS_GATEWAY_BASE_URL"]
     }
   },
   "progressiveDrillDown": {

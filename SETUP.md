@@ -35,14 +35,20 @@ Set **only** these two secrets so master ClearStar and Stripe secrets remain str
 | `AZURE_MCP_API_KEY` | Scoped per-instance API key issued by your Azure gateway |
 | `STRIPE_CONNECT_ACCOUNT_ID` | *(Partner mode only)* `acct_xxxxxxxx` for Stripe Connect Transfers |
 
-### Option B (Sandbox / Pre-Azure Fallback): Direct ClearStar + Static Stripe Portal Link
+### Option B (Fastest Direct Testing in AI Studio): ClearStar Service Account OAuth + Static Stripe Portal Link
 
-If your Azure MCP Gateway is not deployed yet, leave `AZURE_MCP_GATEWAY_URL` blank and optionally configure:
+If your Azure MCP Gateway is not deployed yet, leave `AZURE_MCP_GATEWAY_URL` blank and add these directly in **Google AI Studio → Settings → Secrets**:
 
-- `STRIPE_CUSTOMER_PORTAL_URL` — Your Stripe Customer Portal magic-link URL (`https://billing.stripe.com/p/login/...`)
-- `CS_BOID`, `SMN_USER`, `SMN_PASS`, `SMN_DRY_RUN=true`
-- `CS_AURORA_USER`, `CS_AURORA_PASS`, `CS_GATEWAY_BASE_URL=https://testgateway.clearstar.net`
-- `WEBCCF_CLIENT_ID`, `WEBCCF_CLIENT_SECRET`, `WEBCCF_SOAP_USER`, `WEBCCF_SOAP_PASS`
+- **Aurora OAuth Service Account** *(check "This is a service account" in ClearStar Aurora)*:
+  - `CS_BOID` — Your ClearStar BOID
+  - `CS_GATEWAY_BASE_URL` — `https://testgateway.clearstar.net` (sandbox) or `https://gateway.clearstar.net` (production)
+  - `CS_AURORA_CLIENT_ID` — Service Account `ClientID`
+  - `CS_AURORA_CLIENT_SECRET` — Service Account `Secret`
+  - *(Optional)* `CS_AURORA_TOKEN_PATH` (default `/oauth/token`) or `CS_AURORA_TOKEN_AUTH_METHOD=basic` if ClearStar expects Basic-header token exchange.
+  - Once set, click **Admin & Partners → Test Aurora OAuth** to confirm the Bearer token handshake immediately with zero PII exposed.
+- **Stripe Customer Portal:** `STRIPE_CUSTOMER_PORTAL_URL` (`https://billing.stripe.com/p/login/...`)
+- **ScreenMeNow:** `SMN_USER`, `SMN_PASS`, `SMN_DRY_RUN=true`
+- **WebCCF:** `WEBCCF_CLIENT_ID`, `WEBCCF_CLIENT_SECRET`, `WEBCCF_SOAP_USER`, `WEBCCF_SOAP_PASS`
 
 Any unconfigured system stays safely **Locked (`403`)**.
 

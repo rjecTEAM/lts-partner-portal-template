@@ -81,22 +81,22 @@ export function getAuroraStatus(): SystemLockStatus {
     return buildAzureProxiedStatus('aurora', 'Aurora Read-Only (via Azure)', true);
   }
 
-  const missing: string[] = [];
-  if (!isSet('CS_AURORA_USER')) missing.push('CS_AURORA_USER');
-  if (!isSet('CS_AURORA_PASS')) missing.push('CS_AURORA_PASS');
-
-  const configured = missing.length === 0;
+  const hasOAuth = isSet('CS_AURORA_CLIENT_ID') && isSet('CS_AURORA_CLIENT_SECRET');
+  const hasBasic = isSet('CS_AURORA_USER') && isSet('CS_AURORA_PASS');
+  const configured = hasOAuth || hasBasic;
   const transport = getUpstreamTransport();
 
   return {
     id: 'aurora',
-    label: 'Aurora (Read-Only)',
+    label: hasOAuth ? 'Aurora Read-Only (OAuth Service Account)' : 'Aurora (Read-Only)',
     configured,
     dryRun: false,
     mode: configured ? 'live' : 'locked',
     missingEnvVars: configured
       ? []
-      : ['AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY (or CS_AURORA_USER + CS_AURORA_PASS)'],
+      : [
+          'CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY)',
+        ],
     baseUrlHost: getSafeHost(
       process.env.CS_GATEWAY_BASE_URL,
       'https://testgateway.clearstar.net'

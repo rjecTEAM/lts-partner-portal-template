@@ -25,7 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useCustomer } from '../context/CustomerContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { fetchAuroraCustomers } from '../lib/api';
+import { fetchAuroraCustomers, testAuroraOAuthConnection } from '../lib/api';
 import {
   ALLOWED_BILLING_MODES,
   ALLOWED_MCPS,
@@ -90,6 +90,25 @@ export function AdminTenantsView({
   const [custStripeInput, setCustStripeInput] = useState('');
   const [custBusy, setCustBusy] = useState(false);
   const [auroraSyncBusy, setAuroraSyncBusy] = useState(false);
+  const [auroraTestBusy, setAuroraTestBusy] = useState(false);
+
+  const handleTestAuroraOAuth = async () => {
+    setFeedback(null);
+    setAuroraTestBusy(true);
+    try {
+      const resp = await testAuroraOAuthConnection();
+      if (!resp.ok) {
+        setFeedback({ type: 'err', text: resp.error.error });
+        return;
+      }
+      setFeedback({
+        type: resp.data.ok ? 'ok' : 'err',
+        text: resp.data.message,
+      });
+    } finally {
+      setAuroraTestBusy(false);
+    }
+  };
 
   const handleSyncAuroraCustomers = async () => {
     setFeedback(null);
@@ -394,6 +413,15 @@ export function AdminTenantsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={auroraTestBusy}
+            onClick={() => void handleTestAuroraOAuth()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+            {auroraTestBusy ? 'Testing OAuth…' : 'Test Aurora OAuth'}
+          </button>
           <button
             type="button"
             disabled={auroraSyncBusy}

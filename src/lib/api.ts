@@ -175,6 +175,26 @@ export function fetchAuroraProfiles(params: {
   }>('/api/mcp/aurora/profiles', { method: 'POST', body: params });
 }
 
+export interface AuroraConnectionTestResponse {
+  ok: boolean;
+  authMode: 'oauth_client_credentials' | 'basic_legacy' | 'azure_gateway' | 'unconfigured';
+  gatewayHost: string;
+  tokenEndpointPath: string;
+  boidConfigured: boolean;
+  tokenAcquired: boolean;
+  expiresInSeconds?: number;
+  upstreamStatus?: number;
+  message: string;
+  testedAt: string;
+}
+
+export function testAuroraOAuthConnection(): Promise<ApiResult<AuroraConnectionTestResponse>> {
+  return callProtectedEndpoint<AuroraConnectionTestResponse>('/api/mcp/aurora/test-connection', {
+    method: 'POST',
+    body: {},
+  });
+}
+
 export function fetchAuroraStatus(params: {
   customerId?: string;
   profileNumber: string;

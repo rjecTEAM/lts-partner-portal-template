@@ -20,6 +20,8 @@ export function hasAnyDirectClearStarSecret(): boolean {
   return Boolean(
     envStr('SMN_USER') ||
       envStr('SMN_PASS') ||
+      envStr('CS_AURORA_CLIENT_ID') ||
+      envStr('CS_AURORA_CLIENT_SECRET') ||
       envStr('CS_AURORA_USER') ||
       envStr('CS_AURORA_PASS') ||
       envStr('WEBCCF_CLIENT_ID') ||

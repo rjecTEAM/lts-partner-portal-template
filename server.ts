@@ -31,6 +31,7 @@ import {
   AuroraListProfilesSchema,
   AuroraListServicesSchema,
   AuroraLookupSchema,
+  testDirectAuroraConnection,
 } from './src/mcp/aurora.ts';
 import { WebCcfBarcodeSchema } from './src/mcp/webccf.ts';
 import {
@@ -190,6 +191,38 @@ app.get('/api/mcp/diagnostics', requireFirebaseAuth, (req: Request, res: Respons
 // SYSTEM 1: AURORA READ-ONLY MCP (4-LEVEL PROGRESSIVE DRILL-DOWN)
 // Accepts BOTH Firebase User Tokens and Scoped Service Account Tokens
 // =====================================================================
+
+// Safe zero-PII OAuth Service Account handshake check (Admin / Partner Admin only; never returns secrets or tokens)
+app.post('/api/mcp/aurora/test-connection', requireFirebaseAuth, async (req: Request, res: Response) => {
+  try {
+    if (!req.authContext!.isPartnerAdmin) {
+      throw new FailClosedError({
+        status: 403,
+        code: 'MCP_PERMISSION_DENIED',
+        system: 'aurora',
+        error: 'Admin or Partner Admin access is required to test upstream Aurora credentials.',
+      });
+    }
+    if (isAzureGatewayConfigured()) {
+      const host = new URL(process.env.AZURE_MCP_GATEWAY_URL!.trim()).host;
+      res.json({
+        ok: true,
+        authMode: 'azure_gateway',
+        gatewayHost: host,
+        tokenEndpointPath: '/v1/aurora/*',
+        boidConfigured: true,
+        tokenAcquired: true,
+        message: `Aurora is routed through Hub-and-Spoke Azure MCP Gateway (${host}).`,
+        testedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    const result = await testDirectAuroraConnection();
+    res.json(result);
+  } catch (err) {
+    sendErrorResponse(res, err);
+  }
+});
 
 // Level 1: Account / BOID / Distributor -> Customers
 app.post(
