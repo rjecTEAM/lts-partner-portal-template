@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Tenant mapping, distributor attribution, and role-gated MCP allowlist for each Firebase-authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "customerId": { "type": "string", "maxLength": 40 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["admin", "partner_admin", "customer", "contractor", "readonly_auditor"] },
+        "billingMode": { "type": "string", "enum": ["monthly_net30", "pay_per_profile", "contractor_pays"] },
+        "allowedMcps": { "type": "array" },
+        "defaultServiceId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "customerId", "distributorId", "role", "billingMode", "allowedMcps", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Registered customer organization tagged with ClearStar Customer ID, Distributor ID, and optional Stripe Customer ID.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "maxLength": 40 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 120 },
+        "billingMode": { "type": "string", "enum": ["monthly_net30", "pay_per_profile", "contractor_pays"] },
+        "defaultServiceId": { "type": "string", "maxLength": 40 },
+        "stripeCustomerId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "distributorId", "name", "billingMode", "defaultServiceId", "createdAt", "updatedAt"]
+    },
+    "OrderPointer": {
+      "title": "OrderPointer",
+      "description": "Strictly non-PII ID-only order status and WebCCF barcode pointer scoped by customerId and distributorId.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 40 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "profileNumber": { "type": "string", "maxLength": 16 },
+        "serviceId": { "type": "string", "maxLength": 40 },
+        "laneId": {
+          "type": "string",
+          "enum": ["workplace", "dot_fmcsa", "court_probation", "foster_adoption", "personal_private", "background_checks", "breath_alcohol"]
+        },
+        "provider": { "type": "string", "enum": ["screenmenow", "aurora", "webccf"] },
+        "status": {
+          "type": "string",
+          "enum": ["invite_sent", "dry_run_queued", "pending_collection", "in_progress", "completed", "archived", "cancelled", "locked"]
+        },
+        "stage": { "type": "string", "maxLength": 80 },
+        "registrationId": { "type": "string", "maxLength": 64 },
+        "dryRun": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "customerId", "distributorId", "profileNumber", "serviceId", "laneId", "provider", "status", "stage", "registrationId", "dryRun", "createdAt", "updatedAt"]
+    },
+    "ServiceCatalogItem": {
+      "title": "ServiceCatalogItem",
+      "description": "Customer-safe retail package catalog mapped to the 7 screening lanes.",
+      "type": "object",
+      "properties": {
+        "serviceId": { "type": "string", "maxLength": 40 },
+        "laneId": { "type": "string" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 240 },
+        "retailCents": { "type": "integer" },
+        "defaultBillingMode": { "type": "string", "enum": ["monthly_net30", "pay_per_profile", "contractor_pays"] },
+        "active": { "type": "boolean" },
+        "isPlaceholder": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serviceId", "laneId", "displayName", "description", "retailCents", "defaultBillingMode", "active", "isPlaceholder", "updatedAt"]
+    },
+    "PartnerRateRule": {
+      "title": "PartnerRateRule",
+      "description": "Admin and Partner-only wholesale cost and profit-share commission rules (never readable by customers).",
+      "type": "object",
+      "properties": {
+        "serviceId": { "type": "string", "maxLength": 40 },
+        "wholesaleCents": { "type": "integer" },
+        "commissionModel": { "type": "string", "enum": ["margin_split_pct", "retail_pct", "flat_cents"] },
+        "partnerSharePct": { "type": "number" },
+        "flatCommissionCents": { "type": "integer" },
+        "isPlaceholder": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serviceId", "wholesaleCents", "commissionModel", "partnerSharePct", "flatCommissionCents", "isPlaceholder", "updatedAt"]
+    },
+    "BillingStatementEntry": {
+      "title": "BillingStatementEntry",
+      "description": "Customer-safe non-PII billing statement row reconciled by customerId and 16-digit Profile #.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 40 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "profileNumber": { "type": "string", "maxLength": 16 },
+        "serviceId": { "type": "string", "maxLength": 40 },
+        "laneId": { "type": "string" },
+        "billingMode": { "type": "string", "enum": ["monthly_net30", "pay_per_profile", "contractor_pays"] },
+        "retailCents": { "type": "integer" },
+        "stripeInvoiceId": { "type": "string", "maxLength": 64 },
+        "stripePaymentIntentId": { "type": "string", "maxLength": 64 },
+        "reconciliationStatus": { "type": "string" },
+        "dryRun": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "customerId", "distributorId", "profileNumber", "serviceId", "laneId", "billingMode", "retailCents", "stripeInvoiceId", "stripePaymentIntentId", "reconciliationStatus", "dryRun", "createdAt", "updatedAt"]
+    },
+    "CommissionLedgerEntry": {
+      "title": "CommissionLedgerEntry",
+      "description": "Partner and Admin-only Stripe Connect Separate Charges & Transfers profit-share row.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "maxLength": 128 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 40 },
+        "profileNumber": { "type": "string", "maxLength": 16 },
+        "serviceId": { "type": "string", "maxLength": 40 },
+        "laneId": { "type": "string" },
+        "billingMode": { "type": "string" },
+        "retailCents": { "type": "integer" },
+        "wholesaleCents": { "type": "integer" },
+        "stripeFeeCents": { "type": "integer" },
+        "partnerNetCents": { "type": "integer" },
+        "ltsNetCents": { "type": "integer" },
+        "stripePaymentIntentId": { "type": "string", "maxLength": 64 },
+        "stripeInvoiceId": { "type": "string", "maxLength": 64 },
+        "stripeTransferId": { "type": "string", "maxLength": 64 },
+        "payoutStatus": { "type": "string" },
+        "dryRun": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "distributorId", "customerId", "profileNumber", "serviceId", "laneId", "billingMode", "retailCents", "wholesaleCents", "stripeFeeCents", "partnerNetCents", "ltsNetCents", "stripePaymentIntentId", "stripeInvoiceId", "stripeTransferId", "payoutStatus", "dryRun", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Presence record marking a Firebase UID as a Platform Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": { "$ref": "AdminRecord" } },
+    "/users/{uid}": { "schema": { "$ref": "UserProfile" } },
+    "/customers/{customerId}": { "schema": { "$ref": "Customer" } },
+    "/order_pointers/{docId}": { "schema": { "$ref": "OrderPointer" } },
+    "/service_catalog/{serviceId}": { "schema": { "$ref": "ServiceCatalogItem" } },
+    "/partner_rate_cards/{serviceId}": { "schema": { "$ref": "PartnerRateRule" } },
+    "/billing_statements/{docId}": { "schema": { "$ref": "BillingStatementEntry" } },
+    "/commission_ledger/{docId}": { "schema": { "$ref": "CommissionLedgerEntry" } }
+  }
+}

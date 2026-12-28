@@ -1,0 +1,200 @@
+import { useState } from 'react';
+import {
+  ClipboardList,
+  CreditCard,
+  LogOut,
+  Menu,
+  Send,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { CustomerProvider } from './context/CustomerContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthGate } from './components/AuthGate';
+import { CustomerSelector } from './components/CustomerSelector';
+import { BillingLedgerView } from './components/BillingLedgerView';
+import { OrdersLauncherView } from './components/OrdersLauncherView';
+import { OrderStatusView } from './components/OrderStatusView';
+import { AdminTenantsView } from './components/AdminTenantsView';
+import { formatRole } from './shared/types';
+
+type WorkspaceView = 'billing' | 'orders' | 'status' | 'admin';
+
+function WorkspaceShell() {
+  const { user, authReady, profile, isAdmin, isPartnerAdmin, instanceConfig, logout } = useAuth();
+  const [activeView, setActiveView] = useState<WorkspaceView>('billing');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
+        <p className="text-sm text-ink-secondary">Initializing workspace…</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthGate />;
+  }
+
+  const effectiveView: WorkspaceView =
+    activeView === 'admin' && !isPartnerAdmin ? 'billing' : activeView;
+
+  const navItems: Array<{
+    id: WorkspaceView;
+    label: string;
+    icon: typeof Send;
+    partnerOnly?: boolean;
+  }> = [
+    { id: 'billing', label: 'Billing & Invoices', icon: CreditCard },
+    { id: 'orders', label: '7-Lane Orders', icon: Send },
+    { id: 'status', label: 'Status & Barcodes', icon: ClipboardList },
+    { id: 'admin', label: 'Admin & Partners', icon: Users, partnerOnly: true },
+  ];
+
+  const visibleNavItems = navItems.filter((item) => !item.partnerOnly || isPartnerAdmin);
+  const currentTitle =
+    visibleNavItems.find((item) => item.id === effectiveView)?.label ?? 'Billing & Invoices';
+
+  const handleNav = (view: WorkspaceView) => {
+    setActiveView(view);
+    setMobileNavOpen(false);
+  };
+
+  return (
+    <CustomerProvider>
+      <div className="min-h-screen bg-canvas text-ink-primary flex">
+        {mobileNavOpen && (
+          <div
+            className="fixed inset-0 bg-ink-primary/25 z-30 lg:hidden"
+            onClick={() => setMobileNavOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        <aside
+          className={`fixed inset-y-0 left-0 z-40 w-64 bg-surface-muted border-r border-border-hairline flex flex-col transition-transform duration-150 ease-out lg:static lg:translate-x-0 ${
+            mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          <div className="h-14 px-5 flex items-center justify-between border-b border-border-hairline shrink-0">
+            <button
+              type="button"
+              onClick={() => handleNav('billing')}
+              className="flex items-center gap-2 text-ink-primary min-w-0"
+            >
+              <ShieldCheck className="w-4 h-4 text-accent shrink-0" />
+              <span className="font-display text-sm font-semibold tracking-tight truncate">
+                {instanceConfig.brandName}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close navigation"
+              className="lg:hidden p-1 text-ink-secondary hover:text-ink-primary"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <nav aria-label="Primary navigation" className="flex-1 px-3 py-4 space-y-1">
+            {visibleNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = effectiveView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNav(item.id)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-surface text-accent border border-border-hairline'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface/60 border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-4 border-t border-border-hairline text-xs space-y-1">
+            <p className="font-medium text-ink-primary truncate">
+              {profile?.displayName || user.displayName || user.email}
+            </p>
+            <p className="text-ink-muted truncate">{user.email}</p>
+            <p className="text-ink-secondary pt-1">
+              {isAdmin ? 'Platform Admin' : profile ? formatRole(profile.role) : 'Customer'}
+            </p>
+            <p className="text-[11px] text-ink-muted pt-2 border-t border-border-hairline/70">
+              {instanceConfig.supportPhone} · {instanceConfig.supportHours}
+            </p>
+          </div>
+        </aside>
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          <header className="h-14 bg-surface border-b border-border-hairline px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open navigation"
+                className="lg:hidden p-1.5 -ml-1.5 text-ink-secondary hover:text-ink-primary shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <span className="font-medium text-sm text-ink-primary truncate whitespace-nowrap hidden md:inline">
+                {currentTitle}
+              </span>
+              <span className="text-ink-muted hidden md:inline" aria-hidden="true">
+                ·
+              </span>
+              <CustomerSelector />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink-primary bg-surface border border-border-hairline hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              Sign Out
+            </button>
+          </header>
+
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+            {effectiveView === 'billing' && (
+              <BillingLedgerView onNavigateToOrders={() => handleNav('orders')} />
+            )}
+            {effectiveView === 'orders' && (
+              <OrdersLauncherView
+                onNavigateToStatus={() => handleNav('status')}
+                onNavigateToBilling={() => handleNav('billing')}
+              />
+            )}
+            {effectiveView === 'status' && (
+              <OrderStatusView onNavigateToOrders={() => handleNav('orders')} />
+            )}
+            {effectiveView === 'admin' && isPartnerAdmin && (
+              <AdminTenantsView onSwitchToCustomerView={() => handleNav('billing')} />
+            )}
+          </main>
+        </div>
+      </div>
+    </CustomerProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <WorkspaceShell />
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}
