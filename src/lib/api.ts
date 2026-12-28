@@ -6,6 +6,9 @@ import type {
   DiagnosticsSnapshot,
   FailClosedPayload,
   InstanceConfigSnapshot,
+  SanitizedAuroraCustomer,
+  SanitizedAuroraProfileSummary,
+  SanitizedAuroraServicePackage,
   SanitizedBarcodeResult,
   SanitizedInviteResult,
   SanitizedOrderStatus,
@@ -132,6 +135,44 @@ export function submitScreenMeNowInvite(params: {
     method: 'POST',
     body: params,
   });
+}
+
+export function fetchAuroraCustomers(params: {
+  distributorId?: string;
+  search?: string;
+  limit?: number;
+} = {}): Promise<ApiResult<{ customers: SanitizedAuroraCustomer[]; distributorId: string }>> {
+  return callProtectedEndpoint<{ customers: SanitizedAuroraCustomer[]; distributorId: string }>(
+    '/api/mcp/aurora/customers',
+    { method: 'POST', body: params }
+  );
+}
+
+export function fetchAuroraServices(params: {
+  customerId?: string;
+}): Promise<ApiResult<{ customerId: string; services: SanitizedAuroraServicePackage[] }>> {
+  return callProtectedEndpoint<{ customerId: string; services: SanitizedAuroraServicePackage[] }>(
+    '/api/mcp/aurora/services',
+    { method: 'POST', body: params }
+  );
+}
+
+export function fetchAuroraProfiles(params: {
+  customerId?: string;
+  scope?: 'active' | 'archived' | 'all';
+  limit?: number;
+}): Promise<
+  ApiResult<{
+    customerId: string;
+    scope: 'active' | 'archived' | 'all';
+    profiles: SanitizedAuroraProfileSummary[];
+  }>
+> {
+  return callProtectedEndpoint<{
+    customerId: string;
+    scope: 'active' | 'archived' | 'all';
+    profiles: SanitizedAuroraProfileSummary[];
+  }>('/api/mcp/aurora/profiles', { method: 'POST', body: params });
 }
 
 export function fetchAuroraStatus(params: {

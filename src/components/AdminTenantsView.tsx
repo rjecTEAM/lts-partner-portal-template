@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   Building2,
   Cloud,
+  DownloadCloud,
   Eye,
   Lock,
   Plus,
@@ -24,6 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useCustomer } from '../context/CustomerContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { fetchAuroraCustomers } from '../lib/api';
 import {
   ALLOWED_BILLING_MODES,
   ALLOWED_MCPS,
@@ -87,6 +89,45 @@ export function AdminTenantsView({
   const [custServiceInput, setCustServiceInput] = useState('PANEL5');
   const [custStripeInput, setCustStripeInput] = useState('');
   const [custBusy, setCustBusy] = useState(false);
+  const [auroraSyncBusy, setAuroraSyncBusy] = useState(false);
+
+  const handleSyncAuroraCustomers = async () => {
+    setFeedback(null);
+    setAuroraSyncBusy(true);
+    try {
+      const resp = await fetchAuroraCustomers({
+        distributorId: activeDistributorId || undefined,
+        limit: 50,
+      });
+      if (!resp.ok) {
+        setFeedback({ type: 'err', text: resp.error.error });
+        return;
+      }
+      let imported = 0;
+      for (const item of resp.data.customers) {
+        if (!CUSTOMER_ID_REGEX.test(item.customerId)) continue;
+        await saveCustomer({
+          customerId: item.customerId,
+          distributorId: item.distributorId || activeDistributorId,
+          name: item.name,
+          billingMode: item.billingMode,
+          defaultServiceId: item.defaultServiceId || 'PANEL5',
+        });
+        imported += 1;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Level 1 Aurora sync complete: ${imported} customer account(s) hydrated.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Aurora Level 1 customer sync failed.',
+      });
+    } finally {
+      setAuroraSyncBusy(false);
+    }
+  };
 
   // Pre-provision user form (Platform Admin only)
   const [showAddUserForm, setShowAddUserForm] = useState(false);
@@ -353,6 +394,15 @@ export function AdminTenantsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={auroraSyncBusy}
+            onClick={() => void handleSyncAuroraCustomers()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+          >
+            <DownloadCloud className="w-3.5 h-3.5" />
+            {auroraSyncBusy ? 'Syncing Aurora…' : 'Sync Aurora Customers'}
+          </button>
           <button
             type="button"
             disabled={diagnosticsLoading}
@@ -646,7 +696,14 @@ export function AdminTenantsView({
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink-secondary">
           <div className="flex flex-wrap items-center gap-3">
             <span>
-              External <span className="font-mono">MCP_AUTH_TOKEN</span>:{' '}
+              Scoped MCP Service Accounts:{' '}
+              <strong className="text-ink-primary font-medium font-mono">
+                {diagnostics?.serviceAccountsConfiguredCount ?? 0} active
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              External MCP Endpoint:{' '}
               <strong className="text-ink-primary font-medium">
                 {diagnostics?.externalMcpTokenConfigured ? 'Enabled' : 'Locked (403)'}
               </strong>

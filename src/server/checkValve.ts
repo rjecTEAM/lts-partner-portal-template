@@ -10,6 +10,10 @@ import {
   type OrderStatus,
   type PayoutStatus,
   type ReconciliationStatus,
+  type SanitizedAuroraCustomer,
+  type SanitizedAuroraMilestone,
+  type SanitizedAuroraProfileSummary,
+  type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
   type SanitizedInviteResult,
   type SanitizedOrderStatus,
@@ -108,8 +112,79 @@ export function sanitizeInviteResponse(input: {
 }
 
 /**
- * One-Way Check Valve:
- * Strict allowlist projection for Aurora read-only status lookups.
+ * One-Way Check Valve (Aurora Level 1):
+ * Projects only non-PII organization identifiers for customer account lists.
+ */
+export function sanitizeAuroraCustomer(raw: Record<string, unknown>): SanitizedAuroraCustomer {
+  return {
+    customerId: cleanString(raw.customerId ?? raw.custId ?? raw.sCustID, FIELD_LIMITS.customerId),
+    distributorId: cleanString(raw.distributorId ?? raw.distributor, FIELD_LIMITS.distributorId),
+    name:
+      cleanString(raw.name ?? raw.companyName ?? raw.customerName, FIELD_LIMITS.customerName) ||
+      cleanString(raw.customerId ?? raw.custId, FIELD_LIMITS.customerId),
+    billingMode: normalizeBillingMode(raw.billingMode),
+    defaultServiceId: cleanString(raw.defaultServiceId ?? raw.serviceId, FIELD_LIMITS.serviceId),
+    active: raw.active !== false,
+  };
+}
+
+/**
+ * One-Way Check Valve (Aurora Level 2a):
+ * Projects only non-PII service package codes configured for a customer.
+ */
+export function sanitizeAuroraServicePackage(
+  customerId: string,
+  raw: Record<string, unknown>
+): SanitizedAuroraServicePackage {
+  const sid = cleanString(raw.serviceId ?? raw.packageId ?? raw.code, FIELD_LIMITS.serviceId);
+  return {
+    customerId: cleanString(customerId, FIELD_LIMITS.customerId),
+    serviceId: sid,
+    displayName: cleanString(raw.displayName ?? raw.name ?? raw.title, 120) || sid,
+    laneId: normalizeLane(raw.laneId),
+    active: raw.active !== false,
+  };
+}
+
+/**
+ * One-Way Check Valve (Aurora Level 2b):
+ * Projects non-PII 16-digit Profile # summary rows for progressive drill-down.
+ */
+export function sanitizeAuroraProfileSummary(
+  customerId: string,
+  distributorId: string,
+  raw: Record<string, unknown>,
+  dryRun = false
+): SanitizedAuroraProfileSummary {
+  return {
+    profileNumber: cleanProfileNumber(raw.profileNumber ?? raw.profileNo ?? raw.id),
+    customerId: cleanString(raw.customerId || customerId, FIELD_LIMITS.customerId),
+    distributorId: cleanString(raw.distributorId || distributorId, FIELD_LIMITS.distributorId),
+    serviceId: cleanString(raw.serviceId ?? raw.packageId, FIELD_LIMITS.serviceId) || 'standard',
+    status: normalizeStatus(raw.status ?? raw.orderStatus ?? raw.state),
+    stage:
+      cleanString(raw.stage ?? raw.milestone ?? raw.step, FIELD_LIMITS.stage) ||
+      'Aurora profile summary (PII stripped)',
+    dryRun: Boolean(raw.dryRun ?? dryRun),
+    updatedAt: cleanString(raw.updatedAt ?? raw.modifiedAt ?? raw.orderDate, 40) || new Date().toISOString(),
+  };
+}
+
+function sanitizeMilestones(rawList: unknown): SanitizedAuroraMilestone[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.slice(0, 12).map((item) => {
+    const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    return {
+      label: cleanString(rec.label ?? rec.stage ?? rec.step ?? rec.name, 80) || 'Checkpoint',
+      status: normalizeStatus(rec.status ?? rec.state),
+      updatedAt: cleanString(rec.updatedAt ?? rec.timestamp, 40),
+    };
+  });
+}
+
+/**
+ * One-Way Check Valve (Aurora Level 3):
+ * Strict allowlist projection for Aurora read-only profile detail lookups.
  * Drops SSN, DOB, full addresses, emails, phone numbers, and raw medical/lab results.
  */
 export function sanitizeOrderStatus(input: {
@@ -119,9 +194,11 @@ export function sanitizeOrderStatus(input: {
   serviceId?: unknown;
   status: unknown;
   stage?: unknown;
+  milestones?: unknown;
   dryRun?: boolean;
 }): SanitizedOrderStatus {
   const status = normalizeStatus(input.status);
+  const milestones = sanitizeMilestones(input.milestones);
   return {
     profileNumber: cleanProfileNumber(input.profileNumber),
     customerId: cleanString(input.customerId, FIELD_LIMITS.customerId),
@@ -130,6 +207,7 @@ export function sanitizeOrderStatus(input: {
     provider: 'aurora',
     status,
     stage: cleanString(input.stage, FIELD_LIMITS.stage) || 'Status retrieved (PII stripped)',
+    ...(milestones.length > 0 ? { milestones } : {}),
     dryRun: Boolean(input.dryRun),
     updatedAt: new Date().toISOString(),
   };

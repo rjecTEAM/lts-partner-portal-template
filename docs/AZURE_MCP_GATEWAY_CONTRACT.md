@@ -82,8 +82,99 @@ Submits a ScreenMeNow `SendRequest` SOAP call using master credentials from Azur
 
 ---
 
-### `POST /v1/aurora/status`
-Strictly read-only Aurora order status lookup. Never exposes donor PII or medical results.
+### `POST /v1/aurora/customers` *(Level 1 — Account / BOID / Distributor → Customers)*
+Lists non-PII ClearStar customer accounts scoped to the caller's BOID and `distributorId`.
+
+**Request:**
+```json
+{
+  "distributorId": "DIST_ACME01",
+  "search": "",
+  "limit": 50
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "customers": [
+    {
+      "customerId": "SLLT_10001",
+      "distributorId": "DIST_ACME01",
+      "name": "Acme Logistics LLC",
+      "billingMode": "monthly_net30",
+      "defaultServiceId": "PANEL5",
+      "active": true
+    }
+  ]
+}
+```
+
+---
+
+### `POST /v1/aurora/services` *(Level 2a — Customer → Active Service Packages)*
+Returns configured ClearStar `serviceId` packages for a customer to auto-fill ScreenMeNow.
+
+**Request:**
+```json
+{
+  "customerId": "SLLT_10001",
+  "distributorId": "DIST_ACME01"
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "services": [
+    {
+      "customerId": "SLLT_10001",
+      "serviceId": "PANEL5",
+      "displayName": "5-Panel Workplace Urine Screen",
+      "laneId": "workplace",
+      "active": true
+    }
+  ]
+}
+```
+
+---
+
+### `POST /v1/aurora/profiles` *(Level 2b — Customer → 16-Digit Profile # List)*
+Lists non-PII 16-digit Profile # summary rows so users click to drill down without manually typing 16 digits.
+
+**Request:**
+```json
+{
+  "customerId": "SLLT_10001",
+  "distributorId": "DIST_ACME01",
+  "scope": "active",
+  "limit": 50
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "profiles": [
+    {
+      "profileNumber": "1234567890123456",
+      "customerId": "SLLT_10001",
+      "distributorId": "DIST_ACME01",
+      "serviceId": "PANEL5",
+      "status": "in_progress",
+      "stage": "Specimen received at lab (PII stripped)",
+      "dryRun": false,
+      "updatedAt": "2026-12-28T19:40:00Z"
+    }
+  ]
+}
+```
+
+---
+
+### `POST /v1/aurora/status` *(Level 3 — Single 16-Digit Profile # Detail & Milestones)*
+Strictly read-only Aurora order status and milestone lookup. Never exposes donor PII or medical results.
 
 **Request:**
 ```json
@@ -102,6 +193,10 @@ Strictly read-only Aurora order status lookup. Never exposes donor PII or medica
   "serviceId": "PANEL5",
   "status": "in_progress",
   "stage": "Specimen received at lab (PII stripped)",
+  "milestones": [
+    { "label": "Order Created", "status": "completed", "updatedAt": "2026-12-28T18:00:00Z" },
+    { "label": "Clinic Collection", "status": "in_progress", "updatedAt": "2026-12-28T19:40:00Z" }
+  ],
   "dryRun": false
 }
 ```

@@ -296,6 +296,7 @@ export interface DiagnosticsSnapshot {
   stripeConnectConfigured: boolean;
   sharedBoidConfigured: boolean;
   externalMcpTokenConfigured: boolean;
+  serviceAccountsConfiguredCount: number;
   tenantMode: TenantMode;
   lockedCustomerId: string;
   distributorId: string;
@@ -332,6 +333,40 @@ export interface SanitizedInviteResult {
   updatedAt: string;
 }
 
+export interface SanitizedAuroraCustomer {
+  customerId: string;
+  distributorId: string;
+  name: string;
+  billingMode: BillingMode;
+  defaultServiceId: string;
+  active: boolean;
+}
+
+export interface SanitizedAuroraServicePackage {
+  customerId: string;
+  serviceId: string;
+  displayName: string;
+  laneId: ServiceLaneId;
+  active: boolean;
+}
+
+export interface SanitizedAuroraProfileSummary {
+  profileNumber: string;
+  customerId: string;
+  distributorId: string;
+  serviceId: string;
+  status: OrderStatus;
+  stage: string;
+  dryRun: boolean;
+  updatedAt: string;
+}
+
+export interface SanitizedAuroraMilestone {
+  label: string;
+  status: OrderStatus;
+  updatedAt: string;
+}
+
 export interface SanitizedOrderStatus {
   profileNumber: string;
   customerId: string;
@@ -340,6 +375,7 @@ export interface SanitizedOrderStatus {
   provider: OrderProvider;
   status: OrderStatus;
   stage: string;
+  milestones?: SanitizedAuroraMilestone[];
   dryRun: boolean;
   updatedAt: string;
 }

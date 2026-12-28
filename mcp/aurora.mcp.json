@@ -1,0 +1,154 @@
+{
+  "$schema": "https://modelcontextprotocol.io/schemas/mcp-manifest-v1.json",
+  "id": "aurora",
+  "name": "ClearStar Aurora Read-Only MCP",
+  "version": "1.0.0",
+  "contractVersion": "2026-01",
+  "readOnly": true,
+  "failClosed": true,
+  "piiCheckValve": {
+    "enabled": true,
+    "enforcedBy": "src/server/checkValve.ts",
+    "strippedFields": [
+      "ssn",
+      "dob",
+      "dateOfBirth",
+      "donorName",
+      "firstName",
+      "lastName",
+      "email",
+      "phone",
+      "address",
+      "medicalResult",
+      "mroResult",
+      "labResult",
+      "rawReportPdf"
+    ]
+  },
+  "authentication": {
+    "supportedModes": [
+      {
+        "mode": "firebase_user_token",
+        "header": "Authorization: Bearer <firebase-id-token>",
+        "enforces": ["email_verified", "firestore.users.allowedMcps", "customerId", "distributorId"]
+      },
+      {
+        "mode": "scoped_service_account_token",
+        "header": "Authorization: Bearer <service-account-token> (or X-LTS-Service-Token)",
+        "configuredVia": "MCP_SERVICE_ACCOUNTS_JSON (Server Secret / Azure Key Vault)",
+        "scopeLevels": ["platform", "distributor", "customer", "user"],
+        "enforces": ["timingSafeHashMatch", "active", "expiresAt", "allowedMcps", "allowedTools", "tenantPin"]
+      }
+    ],
+    "upstreamSecrets": {
+      "azureGatewayMode": ["AZURE_MCP_GATEWAY_URL", "AZURE_MCP_API_KEY"],
+      "directClearStarMode": ["CS_BOID", "CS_AURORA_USER", "CS_AURORA_PASS", "CS_GATEWAY_BASE_URL"]
+    }
+  },
+  "progressiveDrillDown": {
+    "levels": [
+      {
+        "level": 1,
+        "name": "Account / BOID / Distributor -> Customers",
+        "tool": "aurora_list_customers",
+        "producesKeys": ["customerId", "distributorId"]
+      },
+      {
+        "level": 2,
+        "name": "Customer -> Active Service Packages & Profile List",
+        "tools": ["aurora_list_services", "aurora_list_profiles"],
+        "consumesKeys": ["customerId"],
+        "producesKeys": ["serviceId", "profileNumber"]
+      },
+      {
+        "level": 3,
+        "name": "Single Profile -> Sanitized Detail & Cross-MCP Handoff",
+        "tool": "aurora_get_profile_detail",
+        "consumesKeys": ["customerId", "profileNumber"],
+        "handoffs": [
+          {
+            "targetMcp": "screenmenow",
+            "keys": ["customerId", "distributorId", "serviceId"],
+            "purpose": "Auto-fill ScreenMeNow launch link and candidate invite forms"
+          },
+          {
+            "targetMcp": "webccf",
+            "keys": ["customerId", "distributorId", "profileNumber"],
+            "purpose": "Auto-hydrate WebCCF RegistrationID clinic barcode and expiry"
+          }
+        ]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "aurora_list_customers",
+      "level": 1,
+      "httpEndpoint": "POST /api/mcp/aurora/customers",
+      "azureEndpoint": "POST /v1/aurora/customers",
+      "description": "Lists non-PII ClearStar customer accounts scoped to the caller's BOID, Distributor ID, or pinned Customer ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "distributorId": { "type": "string", "maxLength": 40 },
+          "search": { "type": "string", "maxLength": 80 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["customerId", "distributorId", "name", "billingMode", "defaultServiceId", "active"]
+    },
+    {
+      "name": "aurora_list_services",
+      "level": 2,
+      "httpEndpoint": "POST /api/mcp/aurora/services",
+      "azureEndpoint": "POST /v1/aurora/services",
+      "description": "Lists active ClearStar screening service package IDs configured for a single customerId to auto-fill ScreenMeNow ordering.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["customerId"],
+        "properties": {
+          "customerId": { "type": "string", "pattern": "^[A-Z0-9]{2,10}_[A-Za-z0-9_\\-]{1,28}$" }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["customerId", "serviceId", "displayName", "laneId", "active"]
+    },
+    {
+      "name": "aurora_list_profiles",
+      "level": 2,
+      "httpEndpoint": "POST /api/mcp/aurora/profiles",
+      "azureEndpoint": "POST /v1/aurora/profiles",
+      "description": "Lists non-PII 16-digit Profile # summary rows for a single customerId filtered by active, archived, or all scope.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["customerId"],
+        "properties": {
+          "customerId": { "type": "string", "pattern": "^[A-Z0-9]{2,10}_[A-Za-z0-9_\\-]{1,28}$" },
+          "scope": { "type": "string", "enum": ["active", "archived", "all"], "default": "active" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["profileNumber", "customerId", "distributorId", "serviceId", "status", "stage", "updatedAt"]
+    },
+    {
+      "name": "aurora_get_profile_detail",
+      "level": 3,
+      "httpEndpoint": "POST /api/mcp/aurora/status",
+      "azureEndpoint": "POST /v1/aurora/status",
+      "description": "Fetches strictly non-PII status, stage, and sanitized milestone checkpoints for one 16-digit Profile #.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["customerId", "profileNumber"],
+        "properties": {
+          "customerId": { "type": "string", "pattern": "^[A-Z0-9]{2,10}_[A-Za-z0-9_\\-]{1,28}$" },
+          "profileNumber": { "type": "string", "pattern": "^[0-9]{16}$" },
+          "scope": { "type": "string", "enum": ["active", "archived", "all"], "default": "active" }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["profileNumber", "customerId", "distributorId", "serviceId", "status", "stage", "milestones", "dryRun", "updatedAt"]
+    }
+  ]
+}

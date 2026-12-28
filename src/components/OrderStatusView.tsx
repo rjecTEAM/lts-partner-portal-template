@@ -1,24 +1,40 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Barcode, ExternalLink, RefreshCw, Search, ShieldCheck } from 'lucide-react';
+import {
+  Barcode,
+  ChevronRight,
+  DownloadCloud,
+  ExternalLink,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+} from 'lucide-react';
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { useCustomer } from '../context/CustomerContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { fetchAuroraStatus, fetchWebCcfBarcode } from '../lib/api';
+import {
+  fetchAuroraProfiles,
+  fetchAuroraServices,
+  fetchAuroraStatus,
+  fetchWebCcfBarcode,
+} from '../lib/api';
 import {
   PROFILE_NUMBER_REGEX,
   type FailClosedPayload,
   type OrderPointer,
   type OrderStatus,
+  type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
   type SanitizedOrderStatus,
   type ServiceLaneId,
@@ -62,10 +78,12 @@ export function OrderStatusView({
   const webccfStatus = diagnostics?.systems.find((s) => s.id === 'webccf');
 
   const [profileNumber, setProfileNumber] = useState('');
-  const [lookupBusy, setLookupBusy] = useState<'aurora' | 'webccf' | null>(null);
+  const [lookupBusy, setLookupBusy] = useState<'aurora' | 'webccf' | 'hydrate_list' | null>(null);
   const [lookupError, setLookupError] = useState<FailClosedPayload | null>(null);
   const [auroraResult, setAuroraResult] = useState<SanitizedOrderStatus | null>(null);
   const [barcodeResult, setBarcodeResult] = useState<SanitizedBarcodeResult | null>(null);
+  const [auroraServices, setAuroraServices] = useState<SanitizedAuroraServicePackage[]>([]);
+  const [drillNotice, setDrillNotice] = useState('');
 
   const [pointers, setPointers] = useState<OrderPointer[]>([]);
   const [loadingPointers, setLoadingPointers] = useState(false);
@@ -76,6 +94,8 @@ export function OrderStatusView({
   useEffect(() => {
     setAuroraResult(null);
     setBarcodeResult(null);
+    setAuroraServices([]);
+    setDrillNotice('');
     setLookupError(null);
     setProfileNumber('');
     setSearchQuery('');
@@ -152,24 +172,125 @@ export function OrderStatusView({
   const requestScope: 'active' | 'archived' | 'all' =
     scopeTab === 'archived' ? 'archived' : scopeTab === 'all' ? 'all' : 'active';
 
-  const handleAuroraLookup = async (e: FormEvent) => {
-    e.preventDefault();
-    setLookupError(null);
-    setAuroraResult(null);
-    setBarcodeResult(null);
+  const upsertPointerSafe = async (payload: {
+    docId: string;
+    customerId: string;
+    distributorId: string;
+    profileNumber: string;
+    serviceId: string;
+    provider: 'aurora' | 'webccf';
+    status: OrderStatus;
+    stage: string;
+    registrationId: string;
+    dryRun: boolean;
+  }) => {
+    if (!user?.emailVerified) return;
+    try {
+      const ref = doc(db, 'order_pointers', payload.docId);
+      const existing = await getDoc(ref);
+      if (existing.exists()) {
+        await updateDoc(ref, {
+          profileNumber: payload.profileNumber,
+          status: payload.status,
+          stage: payload.stage.slice(0, 80),
+          registrationId: payload.registrationId.slice(0, 64),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          docId: payload.docId,
+          customerId: payload.customerId,
+          distributorId: payload.distributorId,
+          profileNumber: payload.profileNumber,
+          serviceId: payload.serviceId || 'standard',
+          laneId: 'workplace',
+          provider: payload.provider,
+          status: payload.status,
+          stage: payload.stage.slice(0, 80),
+          registrationId: payload.registrationId.slice(0, 64),
+          dryRun: payload.dryRun,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // non-blocking cache failure if doc is terminal
+    }
+  };
 
-    const validation = validateLookupInputs();
-    if (validation) {
-      setLookupError(validation);
+  // Level 2 Progressive Drill-Down: Pull active/archived Profile #s + active Services from Aurora MCP
+  const handleHydrateFromAurora = async () => {
+    setLookupError(null);
+    setDrillNotice('');
+    if (!activeCustomerId) {
+      setLookupError({
+        status: 403,
+        code: 'TENANT_UNASSIGNED',
+        system: 'aurora',
+        error: isPartnerAdmin
+          ? 'Select or create a customer in the top bar first.'
+          : 'Your account is not yet assigned to a customer.',
+      });
       return;
     }
 
-    const cleanProfile = profileNumber.replace(/\D/g, '');
+    setLookupBusy('hydrate_list');
+    try {
+      const [profilesResp, servicesResp] = await Promise.all([
+        fetchAuroraProfiles({
+          customerId: activeCustomerId,
+          scope: requestScope,
+          limit: 50,
+        }),
+        fetchAuroraServices({ customerId: activeCustomerId }),
+      ]);
+
+      if (!profilesResp.ok) {
+        setLookupError(profilesResp.error);
+        return;
+      }
+
+      if (servicesResp.ok) {
+        setAuroraServices(servicesResp.data.services);
+      }
+
+      for (const row of profilesResp.data.profiles) {
+        await upsertPointerSafe({
+          docId: `AURORA_${row.profileNumber}`,
+          customerId: row.customerId,
+          distributorId:
+            row.distributorId || activeCustomer?.distributorId || activeDistributorId,
+          profileNumber: row.profileNumber,
+          serviceId: row.serviceId,
+          provider: 'aurora',
+          status: row.status,
+          stage: row.stage,
+          registrationId: '',
+          dryRun: row.dryRun,
+        });
+      }
+
+      setDrillNotice(
+        `Hydrated ${profilesResp.data.profiles.length} Aurora profile(s)` +
+          (servicesResp.ok ? ` and ${servicesResp.data.services.length} active service package(s).` : '.')
+      );
+      await loadOrderPointers();
+    } finally {
+      setLookupBusy(null);
+    }
+  };
+
+  const runAuroraDetailLookup = async (targetProfile: string) => {
+    setLookupError(null);
+    setAuroraResult(null);
+    setBarcodeResult(null);
+    setProfileNumber(targetProfile);
+
     setLookupBusy('aurora');
     try {
       const result = await fetchAuroraStatus({
         customerId: activeCustomerId,
-        profileNumber: cleanProfile,
+        profileNumber: targetProfile,
         scope: requestScope,
       });
       if (!result.ok) {
@@ -178,52 +299,45 @@ export function OrderStatusView({
       }
       setAuroraResult(result.data);
 
-      if (user?.emailVerified) {
-        const docId = `AURORA_${cleanProfile}`;
-        try {
-          await setDoc(doc(db, 'order_pointers', docId), {
-            docId,
-            customerId: result.data.customerId,
-            distributorId:
-              result.data.distributorId || activeCustomer?.distributorId || activeDistributorId,
-            profileNumber: result.data.profileNumber,
-            serviceId: result.data.serviceId || 'standard',
-            laneId: 'workplace',
-            provider: 'aurora',
-            status: result.data.status,
-            stage: result.data.stage.slice(0, 80),
-            registrationId: '',
-            dryRun: result.data.dryRun,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          void loadOrderPointers();
-        } catch {
-          // non-blocking cache failure if doc is terminal
-        }
-      }
+      await upsertPointerSafe({
+        docId: `AURORA_${targetProfile}`,
+        customerId: result.data.customerId,
+        distributorId:
+          result.data.distributorId || activeCustomer?.distributorId || activeDistributorId,
+        profileNumber: result.data.profileNumber,
+        serviceId: result.data.serviceId || 'standard',
+        provider: 'aurora',
+        status: result.data.status,
+        stage: result.data.stage,
+        registrationId: '',
+        dryRun: result.data.dryRun,
+      });
+      void loadOrderPointers();
     } finally {
       setLookupBusy(null);
     }
   };
 
-  const handleWebCcfLookup = async () => {
-    setLookupError(null);
-    setAuroraResult(null);
-    setBarcodeResult(null);
-
+  const handleAuroraLookup = async (e: FormEvent) => {
+    e.preventDefault();
     const validation = validateLookupInputs();
     if (validation) {
       setLookupError(validation);
       return;
     }
+    await runAuroraDetailLookup(profileNumber.replace(/\D/g, ''));
+  };
 
-    const cleanProfile = profileNumber.replace(/\D/g, '');
+  const runWebCcfLookup = async (targetProfile: string) => {
+    setLookupError(null);
+    setBarcodeResult(null);
+    setProfileNumber(targetProfile);
+
     setLookupBusy('webccf');
     try {
       const result = await fetchWebCcfBarcode({
         customerId: activeCustomerId,
-        profileNumber: cleanProfile,
+        profileNumber: targetProfile,
       });
       if (!result.ok) {
         setLookupError(result.error);
@@ -231,33 +345,32 @@ export function OrderStatusView({
       }
       setBarcodeResult(result.data);
 
-      if (user?.emailVerified) {
-        const docId = `WEBCCF_${cleanProfile}`;
-        try {
-          await setDoc(doc(db, 'order_pointers', docId), {
-            docId,
-            customerId: result.data.customerId,
-            distributorId:
-              result.data.distributorId || activeCustomer?.distributorId || activeDistributorId,
-            profileNumber: result.data.profileNumber,
-            serviceId: 'webccf',
-            laneId: 'workplace',
-            provider: 'webccf',
-            status: result.data.status,
-            stage: result.data.stage.slice(0, 80),
-            registrationId: result.data.registrationId.slice(0, 64),
-            dryRun: result.data.dryRun,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          void loadOrderPointers();
-        } catch {
-          // non-blocking cache failure
-        }
-      }
+      await upsertPointerSafe({
+        docId: `WEBCCF_${targetProfile}`,
+        customerId: result.data.customerId,
+        distributorId:
+          result.data.distributorId || activeCustomer?.distributorId || activeDistributorId,
+        profileNumber: result.data.profileNumber,
+        serviceId: 'webccf',
+        provider: 'webccf',
+        status: result.data.status,
+        stage: result.data.stage,
+        registrationId: result.data.registrationId,
+        dryRun: result.data.dryRun,
+      });
+      void loadOrderPointers();
     } finally {
       setLookupBusy(null);
     }
+  };
+
+  const handleWebCcfLookup = async () => {
+    const validation = validateLookupInputs();
+    if (validation) {
+      setLookupError(validation);
+      return;
+    }
+    await runWebCcfLookup(profileNumber.replace(/\D/g, ''));
   };
 
   const filteredPointers = useMemo(() => {
@@ -313,6 +426,17 @@ export function OrderStatusView({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={lookupBusy !== null}
+            onClick={() => void handleHydrateFromAurora()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+          >
+            <DownloadCloud className="w-3.5 h-3.5" />
+            {lookupBusy === 'hydrate_list'
+              ? 'Pulling from Aurora…'
+              : 'Pull Aurora Profiles & Services'}
+          </button>
           <a
             href={instanceConfig.auroraB2bPortalUrl}
             target="_blank"
@@ -333,16 +457,47 @@ export function OrderStatusView({
         </div>
       </div>
 
+      {/* Progressive Drill-Down Breadcrumb & Hydrated Services */}
+      <div className="bg-surface border border-border-hairline rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 text-ink-secondary">
+          <span className="font-semibold text-ink-primary">Progressive Drill-Down:</span>
+          <span className="font-mono text-accent">
+            1. {activeCustomerId || 'Select Customer'}
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+          <span>2. Pull Aurora Profiles</span>
+          <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+          <span>3. Click any 16-digit Profile # &rarr; Aurora Detail + WebCCF Barcode</span>
+        </div>
+        {drillNotice && <span className="text-status-ok font-medium">{drillNotice}</span>}
+      </div>
+
+      {auroraServices.length > 0 && (
+        <div className="bg-accent-soft border border-border-hairline rounded-lg px-4 py-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-ink-primary">
+            Aurora Active Service Packages ({auroraServices.length}):
+          </span>
+          {auroraServices.map((svc) => (
+            <span
+              key={svc.serviceId}
+              className="px-2 py-0.5 font-mono text-[11px] bg-surface border border-border-hairline rounded text-ink-primary"
+            >
+              {svc.serviceId}
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* Live Fail-Closed Lookup Bar */}
       <section className="bg-surface border border-border-hairline rounded-lg p-6">
         <h2 className="text-base font-semibold text-ink-primary">
-          Request Profile for{' '}
+          Level 3 Profile Detail for{' '}
           <span className="font-mono text-sm">{activeCustomerId || 'Selected Customer'}</span>
         </h2>
         <p className="text-sm text-ink-secondary mt-1 leading-relaxed">
-          Fetches active or archived profile status from Aurora (matching the selected tab below)
-          or RegistrationID clinic barcode from WebCCF. All SSN, DOB, donor addresses, and raw
-          lab/MRO results are stripped on the server before reaching this portal.
+          Click any 16-digit Profile # row below or enter one manually to fetch sanitized Aurora
+          milestones and hand off directly to WebCCF for the RegistrationID clinic barcode. All
+          SSN, DOB, donor addresses, and raw lab/MRO results are stripped on the server.
         </p>
 
         <form
@@ -381,7 +536,7 @@ export function OrderStatusView({
                 ? 'Hydrating…'
                 : scopeTab === 'archived'
                   ? 'Fetch Archived Profile'
-                  : 'Fetch Aurora Status'}
+                  : 'Fetch Aurora Detail'}
             </button>
             <button
               type="button"
@@ -402,29 +557,61 @@ export function OrderStatusView({
         )}
 
         {auroraResult && (
-          <div className="mt-5 pt-4 border-t border-border-hairline grid grid-cols-1 sm:grid-cols-4 gap-4 text-sm">
-            <div>
-              <p className="text-xs text-ink-muted">Profile #</p>
-              <p className="font-mono text-ink-primary tabular-nums mt-0.5">
-                {auroraResult.profileNumber}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-ink-muted">Status</p>
-              <div className="mt-1">
-                <OrderStatusLabel status={auroraResult.status} />
+          <div className="mt-5 pt-4 border-t border-border-hairline space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-sm">
+              <div>
+                <p className="text-xs text-ink-muted">Profile #</p>
+                <p className="font-mono text-ink-primary tabular-nums mt-0.5">
+                  {auroraResult.profileNumber}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-ink-muted">Status</p>
+                <div className="mt-1">
+                  <OrderStatusLabel status={auroraResult.status} />
+                </div>
+              </div>
+              <div>
+                <p className="text-xs text-ink-muted">Stage</p>
+                <p className="text-ink-primary mt-0.5">{auroraResult.stage}</p>
+              </div>
+              <div>
+                <p className="text-xs text-ink-muted">WebCCF Handoff</p>
+                <button
+                  type="button"
+                  disabled={lookupBusy !== null}
+                  onClick={() => void runWebCcfLookup(auroraResult.profileNumber)}
+                  className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover"
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  Fetch Barcode for #{auroraResult.profileNumber.slice(-4)}
+                </button>
               </div>
             </div>
-            <div>
-              <p className="text-xs text-ink-muted">Stage</p>
-              <p className="text-ink-primary mt-0.5">{auroraResult.stage}</p>
-            </div>
-            <div>
-              <p className="text-xs text-ink-muted">Customer ID</p>
-              <p className="font-mono text-ink-primary tabular-nums mt-0.5">
-                {auroraResult.customerId}
-              </p>
-            </div>
+
+            {auroraResult.milestones && auroraResult.milestones.length > 0 && (
+              <div className="pt-3 border-t border-border-hairline/70">
+                <p className="text-xs font-medium text-ink-secondary mb-2">
+                  Sanitized Aurora Milestones (PII Stripped)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {auroraResult.milestones.map((m, idx) => (
+                    <div
+                      key={`${m.label}-${idx}`}
+                      className="px-3 py-2 rounded border border-border-hairline bg-surface-muted/50 text-xs"
+                    >
+                      <p className="font-medium text-ink-primary">{m.label}</p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <OrderStatusLabel status={m.status} />
+                        <span className="font-mono text-[11px] text-ink-muted">
+                          {formatTimestamp(m.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -549,8 +736,8 @@ export function OrderStatusView({
                       <span className="font-mono">{activeCustomerId}</span>
                     </p>
                     <p className="text-xs text-ink-secondary mt-1 max-w-md mx-auto leading-relaxed">
-                      Non-PII status and barcode records appear here once fetched from Aurora or
-                      created through 7-Lane Orders.
+                      Click Pull Aurora Profiles &amp; Services above or launch a new order in
+                      7-Lane Orders.
                     </p>
                     <button
                       type="button"
@@ -562,34 +749,52 @@ export function OrderStatusView({
                   </td>
                 </tr>
               ) : (
-                filteredPointers.map((row) => (
-                  <tr key={row.docId} className="h-10 hover:bg-surface-muted/40 transition-colors">
-                    <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
-                      {row.profileNumber || row.docId}
-                    </td>
-                    <td className="py-2 px-4 whitespace-nowrap">
-                      <span className="font-mono text-ink-primary">{row.serviceId}</span>
-                      <span className="text-ink-muted ml-2">
-                        {getServiceLane(row.laneId).eyebrow}
-                      </span>
-                    </td>
-                    <td className="py-2 px-4 whitespace-nowrap">
-                      <OrderStatusLabel status={row.status} />
-                    </td>
-                    <td className="py-2 px-4 text-ink-secondary max-w-[240px] truncate">
-                      {row.stage || '—'}
-                    </td>
-                    <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
-                      {row.registrationId || '—'}
-                    </td>
-                    <td className="py-2 px-4 text-ink-secondary whitespace-nowrap">
-                      {row.dryRun ? 'Dry Run' : 'Live'}
-                    </td>
-                    <td className="py-2 px-4 font-mono tabular-nums text-ink-muted text-right whitespace-nowrap">
-                      {formatTimestamp(row.updatedAt)}
-                    </td>
-                  </tr>
-                ))
+                filteredPointers.map((row) => {
+                  const canDrill = PROFILE_NUMBER_REGEX.test(row.profileNumber);
+                  return (
+                    <tr
+                      key={row.docId}
+                      onClick={() => {
+                        if (canDrill) void runAuroraDetailLookup(row.profileNumber);
+                      }}
+                      title={
+                        canDrill
+                          ? 'Click to drill down into Aurora detail & WebCCF barcode'
+                          : 'Dry run reference (no 16-digit live Profile # yet)'
+                      }
+                      className={`h-10 transition-colors ${
+                        canDrill
+                          ? 'cursor-pointer hover:bg-accent-soft/60'
+                          : 'hover:bg-surface-muted/40'
+                      }`}
+                    >
+                      <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
+                        {row.profileNumber || row.docId}
+                      </td>
+                      <td className="py-2 px-4 whitespace-nowrap">
+                        <span className="font-mono text-ink-primary">{row.serviceId}</span>
+                        <span className="text-ink-muted ml-2">
+                          {getServiceLane(row.laneId).eyebrow}
+                        </span>
+                      </td>
+                      <td className="py-2 px-4 whitespace-nowrap">
+                        <OrderStatusLabel status={row.status} />
+                      </td>
+                      <td className="py-2 px-4 text-ink-secondary max-w-[240px] truncate">
+                        {row.stage || '—'}
+                      </td>
+                      <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
+                        {row.registrationId || '—'}
+                      </td>
+                      <td className="py-2 px-4 text-ink-secondary whitespace-nowrap">
+                        {row.dryRun ? 'Dry Run' : 'Live'}
+                      </td>
+                      <td className="py-2 px-4 font-mono tabular-nums text-ink-muted text-right whitespace-nowrap">
+                        {formatTimestamp(row.updatedAt)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

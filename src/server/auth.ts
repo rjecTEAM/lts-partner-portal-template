@@ -20,6 +20,12 @@ import {
   getLockedCustomerId,
   getTenantMode,
 } from './instanceConfig.ts';
+import {
+  assertServiceAccountPermission,
+  verifyServiceAccountToken,
+  type McpToolName,
+  type VerifiedServiceAccount,
+} from './serviceAccounts.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -97,6 +103,7 @@ declare global {
   namespace Express {
     interface Request {
       authContext?: AuthenticatedContext;
+      serviceAccount?: VerifiedServiceAccount;
     }
   }
 }
@@ -435,6 +442,104 @@ export function assertCustomerScope(
     customerId: targetCustomerId,
     distributorId: ctx.effectiveDistributorId,
   };
+}
+
+/**
+ * Allows an MCP endpoint to be invoked either by:
+ * 1. A scoped Service Account token (via X-LTS-Service-Token or Authorization: Bearer <sa-token>), OR
+ * 2. A Firebase-authenticated human user (via Authorization: Bearer <firebase-id-token>).
+ */
+export async function requireHumanOrServiceAccountAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const serviceHeader = req.headers['x-lts-service-token'];
+  if (typeof serviceHeader === 'string' && serviceHeader.trim()) {
+    const verified = verifyServiceAccountToken(serviceHeader);
+    if (!verified) {
+      res.status(403).json({
+        status: 403,
+        code: 'MCP_PERMISSION_DENIED',
+        error: 'Invalid, inactive, or expired Service Account token (403).',
+      });
+      return;
+    }
+    req.serviceAccount = verified;
+    next();
+    return;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const presented = authHeader.slice('Bearer '.length).trim();
+    const verifiedSa = verifyServiceAccountToken(presented);
+    if (verifiedSa) {
+      req.serviceAccount = verifiedSa;
+      next();
+      return;
+    }
+  }
+
+  await requireFirebaseAuth(req, res, next);
+}
+
+/**
+ * Unified permission check enforcing identical tenant & tool locking for both
+ * Firebase human sessions and scoped Service Account tokens.
+ */
+export function assertUnifiedMcpPermission(params: {
+  req: Request;
+  system: McpId;
+  tool: McpToolName;
+  requestedCustomerId?: string;
+  requestedDistributorId?: string;
+  requireCustomerId?: boolean;
+}): { customerId: string; distributorId: string; pinnedCustomerId?: string } {
+  const { req, system, tool, requestedCustomerId, requestedDistributorId, requireCustomerId } = params;
+
+  if (req.serviceAccount) {
+    const scope = assertServiceAccountPermission({
+      account: req.serviceAccount,
+      system,
+      tool,
+      requestedCustomerId,
+      requestedDistributorId,
+      requireCustomerId,
+    });
+    const pinned =
+      req.serviceAccount.scopeType === 'customer' || req.serviceAccount.scopeType === 'user'
+        ? scope.customerId
+        : getTenantMode() === 'customer'
+          ? getLockedCustomerId() || undefined
+          : undefined;
+    return { ...scope, pinnedCustomerId: pinned };
+  }
+
+  if (!req.authContext) {
+    throw new FailClosedError({
+      status: 401,
+      code: 'UNAUTHENTICATED',
+      system,
+      error: 'Authentication required.',
+    });
+  }
+
+  const ctx = req.authContext;
+  if (!requireCustomerId && ctx.isPartnerAdmin && !(getTenantMode() === 'customer' && getLockedCustomerId())) {
+    return {
+      customerId: requestedCustomerId || ctx.profile?.customerId || '',
+      distributorId: ctx.effectiveDistributorId || requestedDistributorId || '',
+      pinnedCustomerId: undefined,
+    };
+  }
+
+  const scope = assertMcpPermission(ctx, system, requestedCustomerId);
+  const pinnedCustomerId =
+    !ctx.isPartnerAdmin || (getTenantMode() === 'customer' && Boolean(getLockedCustomerId()))
+      ? scope.customerId
+      : undefined;
+  return { ...scope, pinnedCustomerId };
 }
 
 export function getFirebaseProjectInfo() {

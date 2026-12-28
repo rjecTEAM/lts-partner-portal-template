@@ -5,6 +5,9 @@ import {
   type BillingStatementEntry,
   type CommissionLedgerEntry,
   type McpId,
+  type SanitizedAuroraCustomer,
+  type SanitizedAuroraProfileSummary,
+  type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
   type SanitizedInviteResult,
   type SanitizedOrderStatus,
@@ -16,9 +19,21 @@ import {
   sendDirectScreenMeNowInvite,
   type ScreenMeNowInviteInput,
 } from '../mcp/screenmenow.ts';
-import { getDirectAuroraOrderStatus, type AuroraLookupInput } from '../mcp/aurora.ts';
+import {
+  getDirectAuroraOrderStatus,
+  listDirectAuroraCustomers,
+  listDirectAuroraProfiles,
+  listDirectAuroraServices,
+  type AuroraListCustomersInput,
+  type AuroraListProfilesInput,
+  type AuroraListServicesInput,
+  type AuroraLookupInput,
+} from '../mcp/aurora.ts';
 import { lookupDirectWebCcfBarcode, type WebCcfBarcodeInput } from '../mcp/webccf.ts';
 import {
+  sanitizeAuroraCustomer,
+  sanitizeAuroraProfileSummary,
+  sanitizeAuroraServicePackage,
   sanitizeBarcodeResponse,
   sanitizeBillingStatementRow,
   sanitizeCommissionLedgerRow,
@@ -201,6 +216,89 @@ export async function dispatchScreenMeNowInvite(
   return sendDirectScreenMeNowInvite(input);
 }
 
+export async function dispatchAuroraListCustomers(
+  input: AuroraListCustomersInput & { pinnedCustomerId?: string }
+): Promise<SanitizedAuroraCustomer[]> {
+  let rows: SanitizedAuroraCustomer[];
+  if (isAzureGatewayConfigured()) {
+    const raw = await callAzureGateway<{ customers?: Array<Record<string, unknown>> }>({
+      path: '/v1/aurora/customers',
+      system: 'aurora',
+      customerId: input.pinnedCustomerId ?? '',
+      distributorId: input.distributorId ?? '',
+      body: {
+        distributorId: input.distributorId ?? '',
+        search: input.search,
+        limit: input.limit,
+      },
+    });
+    rows = Array.isArray(raw.customers)
+      ? raw.customers.map((r) => sanitizeAuroraCustomer(r)).filter((r) => Boolean(r.customerId))
+      : [];
+  } else {
+    rows = await listDirectAuroraCustomers({
+      distributorId: input.distributorId,
+      search: input.search,
+      limit: input.limit,
+    });
+  }
+
+  if (input.pinnedCustomerId) {
+    return rows.filter((r) => r.customerId === input.pinnedCustomerId);
+  }
+  return rows;
+}
+
+export async function dispatchAuroraListServices(
+  input: AuroraListServicesInput
+): Promise<SanitizedAuroraServicePackage[]> {
+  if (isAzureGatewayConfigured()) {
+    const raw = await callAzureGateway<{ services?: Array<Record<string, unknown>> }>({
+      path: '/v1/aurora/services',
+      system: 'aurora',
+      customerId: input.customerId,
+      distributorId: input.distributorId ?? '',
+      body: {
+        customerId: input.customerId,
+        distributorId: input.distributorId ?? '',
+      },
+    });
+    return Array.isArray(raw.services)
+      ? raw.services
+          .map((r) => sanitizeAuroraServicePackage(input.customerId, r))
+          .filter((r) => Boolean(r.serviceId))
+      : [];
+  }
+  return listDirectAuroraServices(input);
+}
+
+export async function dispatchAuroraListProfiles(
+  input: AuroraListProfilesInput
+): Promise<SanitizedAuroraProfileSummary[]> {
+  if (isAzureGatewayConfigured()) {
+    const raw = await callAzureGateway<{ profiles?: Array<Record<string, unknown>> }>({
+      path: '/v1/aurora/profiles',
+      system: 'aurora',
+      customerId: input.customerId,
+      distributorId: input.distributorId ?? '',
+      body: {
+        customerId: input.customerId,
+        distributorId: input.distributorId ?? '',
+        scope: input.scope,
+        limit: input.limit,
+      },
+    });
+    return Array.isArray(raw.profiles)
+      ? raw.profiles
+          .map((r) =>
+            sanitizeAuroraProfileSummary(input.customerId, input.distributorId ?? '', r)
+          )
+          .filter((r) => r.profileNumber.length === 16)
+      : [];
+  }
+  return listDirectAuroraProfiles(input);
+}
+
 export async function dispatchAuroraOrderStatus(
   input: AuroraLookupInput
 ): Promise<SanitizedOrderStatus> {
@@ -225,6 +323,7 @@ export async function dispatchAuroraOrderStatus(
       serviceId: raw.serviceId,
       status: raw.status,
       stage: raw.stage || 'Retrieved via Azure MCP Gateway (PII stripped)',
+      milestones: raw.milestones,
       dryRun: Boolean(raw.dryRun),
     });
   }

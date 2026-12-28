@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
@@ -16,13 +15,28 @@ import {
 import {
   assertCustomerScope,
   assertMcpPermission,
+  assertUnifiedMcpPermission,
   requireFirebaseAuth,
+  requireHumanOrServiceAccountAuth,
 } from './src/server/auth.ts';
+import {
+  assertServiceAccountPermission,
+  getServiceAccountDiagnostics,
+  verifyServiceAccountToken,
+} from './src/server/serviceAccounts.ts';
 import { FailClosedError, getSystemLockStatuses } from './src/mcp/errors.ts';
 import { ScreenMeNowInviteSchema } from './src/mcp/screenmenow.ts';
-import { AuroraLookupSchema } from './src/mcp/aurora.ts';
+import {
+  AuroraListCustomersSchema,
+  AuroraListProfilesSchema,
+  AuroraListServicesSchema,
+  AuroraLookupSchema,
+} from './src/mcp/aurora.ts';
 import { WebCcfBarcodeSchema } from './src/mcp/webccf.ts';
 import {
+  dispatchAuroraListCustomers,
+  dispatchAuroraListProfiles,
+  dispatchAuroraListServices,
   dispatchAuroraOrderStatus,
   dispatchBillingReconciliation,
   dispatchScreenMeNowInvite,
@@ -78,7 +92,7 @@ app.use(
       return callback(null, false);
     },
     credentials: false,
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-LTS-Service-Token'],
     methods: ['GET', 'POST', 'OPTIONS'],
   })
 );
@@ -105,6 +119,10 @@ function sendErrorResponse(res: Response, err: unknown): void {
   });
 }
 
+function optionalTrimmedString(val: unknown): string | undefined {
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
 // Lightweight health check (no secrets or PII)
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, contractVersion: AZURE_GATEWAY_CONTRACT_VERSION });
@@ -113,6 +131,16 @@ app.get('/api/health', (_req: Request, res: Response) => {
 // Public non-secret white-label instance metadata for branding and tenant mode
 app.get('/api/instance-config', (_req: Request, res: Response) => {
   res.json(getInstanceConfigSnapshot());
+});
+
+// Public non-secret Aurora MCP tool & drill-down manifest
+app.get('/api/mcp/manifests/aurora', (_req: Request, res: Response) => {
+  const manifestPath = path.resolve(process.cwd(), 'mcp', 'aurora.mcp.json');
+  if (!fs.existsSync(manifestPath)) {
+    res.status(404).json({ error: 'Aurora MCP manifest not found.' });
+    return;
+  }
+  res.type('application/json').send(fs.readFileSync(manifestPath, 'utf-8'));
 });
 
 // Diagnostics: returns lock flags & transport mode only — never returns secret values
@@ -135,6 +163,8 @@ app.get('/api/mcp/diagnostics', requireFirebaseAuth, (req: Request, res: Respons
     }
   }
 
+  const saDiag = getServiceAccountDiagnostics();
+
   const snapshot: DiagnosticsSnapshot = {
     systems,
     upstreamTransport: getUpstreamTransport(),
@@ -144,7 +174,8 @@ app.get('/api/mcp/diagnostics', requireFirebaseAuth, (req: Request, res: Respons
       isAzureGatewayConfigured() || Boolean(process.env.STRIPE_CUSTOMER_PORTAL_URL?.trim()),
     stripeConnectConfigured: Boolean(process.env.STRIPE_CONNECT_ACCOUNT_ID?.trim()),
     sharedBoidConfigured: Boolean(process.env.CS_BOID?.trim()),
-    externalMcpTokenConfigured: Boolean(process.env.MCP_AUTH_TOKEN?.trim()),
+    externalMcpTokenConfigured: saDiag.activeCount > 0,
+    serviceAccountsConfiguredCount: saDiag.activeCount,
     tenantMode: getTenantMode(),
     lockedCustomerId: getLockedCustomerId(),
     distributorId: getDistributorId(),
@@ -154,6 +185,139 @@ app.get('/api/mcp/diagnostics', requireFirebaseAuth, (req: Request, res: Respons
 
   res.json(snapshot);
 });
+
+// =====================================================================
+// SYSTEM 1: AURORA READ-ONLY MCP (4-LEVEL PROGRESSIVE DRILL-DOWN)
+// Accepts BOTH Firebase User Tokens and Scoped Service Account Tokens
+// =====================================================================
+
+// Level 1: Account / BOID / Distributor -> Customers
+app.post(
+  '/api/mcp/aurora/customers',
+  requireHumanOrServiceAccountAuth,
+  async (req: Request, res: Response) => {
+    try {
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const scope = assertUnifiedMcpPermission({
+        req,
+        system: 'aurora',
+        tool: 'aurora_list_customers',
+        requestedCustomerId: optionalTrimmedString(rawBody.customerId),
+        requestedDistributorId: optionalTrimmedString(rawBody.distributorId),
+        requireCustomerId: false,
+      });
+
+      const parsed = AuroraListCustomersSchema.parse({
+        distributorId: scope.distributorId || undefined,
+        search: optionalTrimmedString(rawBody.search),
+        limit: typeof rawBody.limit === 'number' ? rawBody.limit : 50,
+      });
+
+      const customers = await dispatchAuroraListCustomers({
+        ...parsed,
+        pinnedCustomerId: scope.pinnedCustomerId,
+      });
+
+      res.json({ customers, distributorId: scope.distributorId });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+);
+
+// Level 2a: Customer -> Active ClearStar Service Package IDs (feeds ScreenMeNow)
+app.post(
+  '/api/mcp/aurora/services',
+  requireHumanOrServiceAccountAuth,
+  async (req: Request, res: Response) => {
+    try {
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const scope = assertUnifiedMcpPermission({
+        req,
+        system: 'aurora',
+        tool: 'aurora_list_services',
+        requestedCustomerId: optionalTrimmedString(rawBody.customerId),
+        requestedDistributorId: optionalTrimmedString(rawBody.distributorId),
+        requireCustomerId: true,
+      });
+
+      const parsed = AuroraListServicesSchema.parse({
+        customerId: scope.customerId,
+        distributorId: scope.distributorId || undefined,
+      });
+
+      const services = await dispatchAuroraListServices(parsed);
+      res.json({ customerId: scope.customerId, services });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+);
+
+// Level 2b: Customer -> Paginated 16-Digit Profile # Summary List
+app.post(
+  '/api/mcp/aurora/profiles',
+  requireHumanOrServiceAccountAuth,
+  async (req: Request, res: Response) => {
+    try {
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const scope = assertUnifiedMcpPermission({
+        req,
+        system: 'aurora',
+        tool: 'aurora_list_profiles',
+        requestedCustomerId: optionalTrimmedString(rawBody.customerId),
+        requestedDistributorId: optionalTrimmedString(rawBody.distributorId),
+        requireCustomerId: true,
+      });
+
+      const parsed = AuroraListProfilesSchema.parse({
+        customerId: scope.customerId,
+        distributorId: scope.distributorId || undefined,
+        scope: rawBody.scope ?? 'active',
+        limit: typeof rawBody.limit === 'number' ? rawBody.limit : 50,
+      });
+
+      const profiles = await dispatchAuroraListProfiles(parsed);
+      res.json({ customerId: scope.customerId, scope: parsed.scope, profiles });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+);
+
+// Level 3: Single 16-Digit Profile # -> Sanitized Detail & Milestones
+app.post(
+  '/api/mcp/aurora/status',
+  requireHumanOrServiceAccountAuth,
+  async (req: Request, res: Response) => {
+    try {
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const scope = assertUnifiedMcpPermission({
+        req,
+        system: 'aurora',
+        tool: 'aurora_get_profile_detail',
+        requestedCustomerId: optionalTrimmedString(rawBody.customerId),
+        requestedDistributorId: optionalTrimmedString(rawBody.distributorId),
+        requireCustomerId: true,
+      });
+
+      const parsed = AuroraLookupSchema.parse({
+        profileNumber: rawBody.profileNumber,
+        customerId: scope.customerId,
+        distributorId: scope.distributorId,
+        scope: rawBody.scope,
+      });
+      const result = await dispatchAuroraOrderStatus(parsed);
+      res.json(result);
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+);
+
+// =====================================================================
+// SYSTEM 2: SCREENMENOW MCP (CHECKOUT LAUNCH & CANDIDATE INVITES)
+// =====================================================================
 
 const LaunchUrlBodySchema = z.object({
   customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
@@ -187,11 +351,11 @@ app.post(
   async (req: Request, res: Response) => {
     try {
       const rawBody = (req.body ?? {}) as Record<string, unknown>;
-      const requestedCustomerId =
-        typeof rawBody.customerId === 'string' && rawBody.customerId.trim()
-          ? rawBody.customerId.trim()
-          : undefined;
-      const scope = assertMcpPermission(req.authContext!, 'screenmenow', requestedCustomerId);
+      const scope = assertMcpPermission(
+        req.authContext!,
+        'screenmenow',
+        optionalTrimmedString(rawBody.customerId)
+      );
       const parsed = ScreenMeNowInviteSchema.parse({
         customerId: scope.customerId,
         distributorId: scope.distributorId,
@@ -208,35 +372,18 @@ app.post(
   }
 );
 
-app.post('/api/mcp/aurora/status', requireFirebaseAuth, async (req: Request, res: Response) => {
-  try {
-    const rawBody = (req.body ?? {}) as Record<string, unknown>;
-    const requestedCustomerId =
-      typeof rawBody.customerId === 'string' && rawBody.customerId.trim()
-        ? rawBody.customerId.trim()
-        : undefined;
-    const scope = assertMcpPermission(req.authContext!, 'aurora', requestedCustomerId);
-    const parsed = AuroraLookupSchema.parse({
-      profileNumber: rawBody.profileNumber,
-      customerId: scope.customerId,
-      distributorId: scope.distributorId,
-      scope: rawBody.scope,
-    });
-    const result = await dispatchAuroraOrderStatus(parsed);
-    res.json(result);
-  } catch (err) {
-    sendErrorResponse(res, err);
-  }
-});
+// =====================================================================
+// SYSTEM 3: WEBCCF / CLEARMD MCP (REGISTRATION BARCODE ONLY)
+// =====================================================================
 
 app.post('/api/mcp/webccf/barcode', requireFirebaseAuth, async (req: Request, res: Response) => {
   try {
     const rawBody = (req.body ?? {}) as Record<string, unknown>;
-    const requestedCustomerId =
-      typeof rawBody.customerId === 'string' && rawBody.customerId.trim()
-        ? rawBody.customerId.trim()
-        : undefined;
-    const scope = assertMcpPermission(req.authContext!, 'webccf', requestedCustomerId);
+    const scope = assertMcpPermission(
+      req.authContext!,
+      'webccf',
+      optionalTrimmedString(rawBody.customerId)
+    );
     const parsed = WebCcfBarcodeSchema.parse({
       profileNumber: rawBody.profileNumber,
       customerId: scope.customerId,
@@ -249,7 +396,10 @@ app.post('/api/mcp/webccf/barcode', requireFirebaseAuth, async (req: Request, re
   }
 });
 
-// Billing: Stripe Customer Portal session (Azure Key Vault minted or static portal magic link)
+// =====================================================================
+// BILLING & STRIPE RECONCILIATION
+// =====================================================================
+
 const BillingPortalBodySchema = z.object({
   customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
   returnUrl: z.string().url().max(300).optional(),
@@ -282,7 +432,6 @@ app.post(
   }
 );
 
-// Billing: Live Azure reconciliation (Aurora orders + Single-Stripe-Key charges + Stripe Connect Transfers)
 const BillingReconcileBodySchema = z.object({
   customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
 });
@@ -307,68 +456,159 @@ app.post(
   }
 );
 
-// Optional external AI MCP endpoint — strictly fail-closed 403 unless MCP_AUTH_TOKEN is configured
+// =====================================================================
+// EXTERNAL SERVICE-ACCOUNT MCP INVOCATION (PER-CUSTOMER / PER-USER SCOPED)
+// Strictly fail-closed 403 unless a valid scoped Service Account token is presented
+// =====================================================================
+
 const ExternalMcpSchema = z.discriminatedUnion('tool', [
   z.object({
-    tool: z.literal('aurora_order_status'),
-    customerId: z.string().regex(CUSTOMER_ID_REGEX),
+    tool: z.literal('aurora_list_customers'),
+    distributorId: z.string().optional(),
+    search: z.string().trim().max(80).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
+  z.object({
+    tool: z.literal('aurora_list_services'),
+    customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
+  }),
+  z.object({
+    tool: z.literal('aurora_list_profiles'),
+    customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
+    scope: z.enum(['active', 'archived', 'all']).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
+  z.object({
+    tool: z.literal('aurora_get_profile_detail'),
+    customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
     profileNumber: z.string().regex(PROFILE_NUMBER_REGEX),
+    scope: z.enum(['active', 'archived', 'all']).optional(),
+  }),
+  z.object({
+    tool: z.literal('aurora_order_status'),
+    customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
+    profileNumber: z.string().regex(PROFILE_NUMBER_REGEX),
+    scope: z.enum(['active', 'archived', 'all']).optional(),
   }),
   z.object({
     tool: z.literal('webccf_barcode_lookup'),
-    customerId: z.string().regex(CUSTOMER_ID_REGEX),
+    customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
     profileNumber: z.string().regex(PROFILE_NUMBER_REGEX),
   }),
 ]);
 
-function verifyMcpBearerToken(authHeader: string | undefined): boolean {
-  const configured = process.env.MCP_AUTH_TOKEN?.trim();
-  if (!configured) return false;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const presented = authHeader.slice('Bearer '.length).trim();
-  const a = Buffer.from(presented, 'utf-8');
-  const b = Buffer.from(configured, 'utf-8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+function extractServiceToken(req: Request): string | undefined {
+  const custom = req.headers['x-lts-service-token'];
+  if (typeof custom === 'string' && custom.trim()) return custom.trim();
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  return undefined;
 }
 
 app.post('/api/external-mcp/invoke', async (req: Request, res: Response) => {
-  if (!verifyMcpBearerToken(req.headers.authorization)) {
+  const serviceAccount = verifyServiceAccountToken(extractServiceToken(req));
+  if (!serviceAccount) {
     res.status(403).json({
       status: 403,
       code: 'MCP_PERMISSION_DENIED',
-      error: 'External MCP endpoint is locked (403). Valid MCP_AUTH_TOKEN required.',
+      error:
+        'External MCP endpoint is locked (403). Configure MCP_SERVICE_ACCOUNTS_JSON (or MCP_AUTH_TOKEN) and present a valid scoped Service Account token.',
     });
     return;
   }
 
   try {
     const parsed = ExternalMcpSchema.parse(req.body);
-    const lockedCustomer = getTenantMode() === 'customer' ? getLockedCustomerId() : '';
-    if (lockedCustomer && parsed.customerId !== lockedCustomer) {
-      throw new FailClosedError({
-        status: 403,
-        code: 'TENANT_MISMATCH',
-        error: `This instance is pinned to ${lockedCustomer}.`,
-      });
-    }
 
-    if (parsed.tool === 'aurora_order_status') {
-      const result = await dispatchAuroraOrderStatus({
-        customerId: parsed.customerId,
-        distributorId: getDistributorId(),
-        profileNumber: parsed.profileNumber,
+    if (parsed.tool === 'aurora_list_customers') {
+      const scope = assertServiceAccountPermission({
+        account: serviceAccount,
+        system: 'aurora',
+        tool: 'aurora_list_customers',
+        requestedDistributorId: parsed.distributorId,
+        requireCustomerId: false,
       });
-      res.json(result);
+      const pinned =
+        serviceAccount.scopeType === 'customer' || serviceAccount.scopeType === 'user'
+          ? scope.customerId
+          : undefined;
+      const customers = await dispatchAuroraListCustomers({
+        distributorId: scope.distributorId,
+        pinnedCustomerId: pinned,
+        search: parsed.search,
+        limit: parsed.limit ?? 50,
+      });
+      res.json({ serviceAccountId: serviceAccount.id, customers });
       return;
     }
 
-    const result = await dispatchWebCcfBarcode({
-      customerId: parsed.customerId,
-      distributorId: getDistributorId(),
+    if (parsed.tool === 'aurora_list_services') {
+      const scope = assertServiceAccountPermission({
+        account: serviceAccount,
+        system: 'aurora',
+        tool: 'aurora_list_services',
+        requestedCustomerId: parsed.customerId,
+        requireCustomerId: true,
+      });
+      const services = await dispatchAuroraListServices({
+        customerId: scope.customerId,
+        distributorId: scope.distributorId,
+      });
+      res.json({ serviceAccountId: serviceAccount.id, customerId: scope.customerId, services });
+      return;
+    }
+
+    if (parsed.tool === 'aurora_list_profiles') {
+      const scope = assertServiceAccountPermission({
+        account: serviceAccount,
+        system: 'aurora',
+        tool: 'aurora_list_profiles',
+        requestedCustomerId: parsed.customerId,
+        requireCustomerId: true,
+      });
+      const profiles = await dispatchAuroraListProfiles({
+        customerId: scope.customerId,
+        distributorId: scope.distributorId,
+        scope: parsed.scope ?? 'active',
+        limit: parsed.limit ?? 50,
+      });
+      res.json({ serviceAccountId: serviceAccount.id, customerId: scope.customerId, profiles });
+      return;
+    }
+
+    if (parsed.tool === 'aurora_get_profile_detail' || parsed.tool === 'aurora_order_status') {
+      const scope = assertServiceAccountPermission({
+        account: serviceAccount,
+        system: 'aurora',
+        tool: parsed.tool,
+        requestedCustomerId: parsed.customerId,
+        requireCustomerId: true,
+      });
+      const detail = await dispatchAuroraOrderStatus({
+        customerId: scope.customerId,
+        distributorId: scope.distributorId,
+        profileNumber: parsed.profileNumber,
+        scope: parsed.scope,
+      });
+      res.json({ serviceAccountId: serviceAccount.id, ...detail });
+      return;
+    }
+
+    const scope = assertServiceAccountPermission({
+      account: serviceAccount,
+      system: 'webccf',
+      tool: 'webccf_barcode_lookup',
+      requestedCustomerId: parsed.customerId,
+      requireCustomerId: true,
+    });
+    const barcode = await dispatchWebCcfBarcode({
+      customerId: scope.customerId,
+      distributorId: scope.distributorId,
       profileNumber: parsed.profileNumber,
     });
-    res.json(result);
+    res.json({ serviceAccountId: serviceAccount.id, ...barcode });
   } catch (err) {
     sendErrorResponse(res, err);
   }
