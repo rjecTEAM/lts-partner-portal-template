@@ -542,6 +542,14 @@ export function assertUnifiedMcpPermission(params: {
   return { ...scope, pinnedCustomerId };
 }
 
+export function getOptionalAdminFirestore() {
+  const saApp = getOptionalServiceAccountApp();
+  if (!saApp) return null;
+  return fbConfig.firestoreDatabaseId && fbConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(saApp, fbConfig.firestoreDatabaseId)
+    : getFirestore(saApp);
+}
+
 export function getFirebaseProjectInfo() {
   return {
     hasProjectId: Boolean(fbConfig.projectId),

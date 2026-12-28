@@ -54,6 +54,10 @@
           "type": "string",
           "enum": ["invite_sent", "dry_run_queued", "pending_collection", "in_progress", "completed", "archived", "cancelled", "locked"]
         },
+        "passFailScore": {
+          "type": "string",
+          "enum": ["no_score", "eligible", "decisional", "not_eligible"]
+        },
         "stage": { "type": "string", "maxLength": 80 },
         "registrationId": { "type": "string", "maxLength": 64 },
         "dryRun": { "type": "boolean" },

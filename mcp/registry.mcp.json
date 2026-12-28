@@ -1,0 +1,89 @@
+{
+  "$schema": "https://modelcontextprotocol.io/schemas/mcp-registry-v1.json",
+  "id": "lts-screening-mcp-chain",
+  "name": "ClearStar Aurora + ScreenMeNow + WebCCF Progressive Drill-Down Registry",
+  "version": "1.1.0",
+  "contractVersion": "2026-01",
+  "directAiStudioReady": true,
+  "optionalAzureHubReady": true,
+  "manifests": [
+    {
+      "id": "aurora",
+      "file": "mcp/aurora.mcp.json",
+      "httpManifestUrl": "/api/mcp/manifests/aurora",
+      "serverModule": "src/mcp/auroraServer.ts",
+      "role": "Read-only customer services (GetServices, GetServiceDetail) & profile status/score (GetProfileDetail PassFailStatus)"
+    },
+    {
+      "id": "screenmenow",
+      "file": "mcp/screenmenow.mcp.json",
+      "httpManifestUrl": "/api/mcp/manifests/screenmenow",
+      "serverModule": "src/mcp/screenmenowServer.ts",
+      "role": "Candidate invite & checkout launch (SendRequestEmailWithNotification2 -> 16-digit Profile #)"
+    },
+    {
+      "id": "webccf",
+      "file": "mcp/webccf.mcp.json",
+      "httpManifestUrl": "/api/mcp/manifests/webccf",
+      "serverModule": "src/mcp/webccfServer.ts",
+      "role": "Clinic RegistrationID barcode pass & expiration via https://www.medicalreviewoffice.com OAuth"
+    }
+  ],
+  "progressiveWorkflowChain": [
+    {
+      "step": 1,
+      "mcp": "aurora",
+      "tool": "aurora_list_customers",
+      "description": "Scope to BOID / Distributor -> select Customer ID (CustID).",
+      "emits": ["customerId", "distributorId"]
+    },
+    {
+      "step": 2,
+      "mcp": "aurora",
+      "tool": "aurora_list_services",
+      "description": "Call ClearStar GetServices to load active sServiceNo packages (bIsPackage, sType).",
+      "consumes": ["customerId"],
+      "emits": ["serviceId"]
+    },
+    {
+      "step": 3,
+      "mcp": "aurora",
+      "tool": "aurora_get_service_detail",
+      "description": "Optional for N/L services: call ClearStar GetServiceDetail for iFieldID, sColumnName, and DD: dropdown choices.",
+      "consumes": ["customerId", "serviceId"],
+      "emits": ["fields"]
+    },
+    {
+      "step": 4,
+      "mcp": "screenmenow",
+      "tool": "screenmenow_send_invite",
+      "description": "Call ClearStar SendRequestEmailWithNotification2 with forward-only applicant name/email + notificationUrl -> emits 16-digit Profile #.",
+      "consumes": ["customerId", "distributorId", "serviceId"],
+      "emits": ["profileNumber"]
+    },
+    {
+      "step": 5,
+      "mcp": "webhook",
+      "endpoint": "GET/POST /api/webhooks/clearstar/notify?prof_no=...&custid=...&status=Complete",
+      "description": "ClearStar notifies portal in real time on In Progress, Complete, or Cancelled transitions.",
+      "consumes": ["profileNumber", "customerId"],
+      "emits": ["status"]
+    },
+    {
+      "step": 6,
+      "mcp": "aurora",
+      "tool": "aurora_get_profile_detail",
+      "description": "Call ClearStar GetProfileDetail -> returns sanitized status, official PassFailStatus (0/1/2/3), and milestones.",
+      "consumes": ["customerId", "profileNumber"],
+      "emits": ["status", "passFailScore", "milestones"]
+    },
+    {
+      "step": 7,
+      "mcp": "webccf",
+      "tool": "webccf_barcode_lookup",
+      "description": "Call Medical Review Office / WebCCF OAuth -> returns non-PII RegistrationID clinic barcode and expiry.",
+      "consumes": ["customerId", "profileNumber"],
+      "emits": ["registrationId", "expiresAt"]
+    }
+  ]
+}

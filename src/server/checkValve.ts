@@ -8,6 +8,7 @@ import {
   type BillingStatementEntry,
   type CommissionLedgerEntry,
   type OrderStatus,
+  type PassFailScore,
   type PayoutStatus,
   type ReconciliationStatus,
   type SanitizedAuroraCustomer,
@@ -17,8 +18,10 @@ import {
   type SanitizedBarcodeResult,
   type SanitizedInviteResult,
   type SanitizedOrderStatus,
+  type SanitizedServiceFieldDefinition,
   type ServiceLaneId,
 } from '../shared/types.ts';
+import { parseClearStarDropdownOptions } from './clearstarSoap.ts';
 
 function cleanString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
@@ -49,6 +52,20 @@ function normalizeStatus(raw: unknown): OrderStatus {
     return 'in_progress';
   }
   return 'in_progress';
+}
+
+/**
+ * Official ClearStar GetProfileDetail PassFailStatus mapping:
+ * 0 = No Score, 1 = Eligible, 2 = Decisional, 3 = Not Eligible.
+ */
+export function normalizePassFailScore(raw: unknown): PassFailScore {
+  const val = cleanString(raw, 32).toLowerCase();
+  if (val === '1' || val === 'eligible' || val === 'pass') return 'eligible';
+  if (val === '2' || val === 'decisional' || val === 'review') return 'decisional';
+  if (val === '3' || val === 'not eligible' || val === 'not_eligible' || val === 'fail') {
+    return 'not_eligible';
+  }
+  return 'no_score';
 }
 
 function normalizeLane(raw: unknown): ServiceLaneId {
@@ -82,7 +99,7 @@ function normalizePayoutStatus(raw: unknown): PayoutStatus {
 /**
  * One-Way Check Valve:
  * Strict allowlist projection for ScreenMeNow invite responses.
- * Drops SSN, DOB, full addresses, emails, phone numbers, and raw medical/lab results.
+ * Drops applicant firstname, lastname, email, SSN, DOB, addresses, phones, and raw medical/lab results.
  */
 export function sanitizeInviteResponse(input: {
   requestId: unknown;
@@ -121,28 +138,112 @@ export function sanitizeAuroraCustomer(raw: Record<string, unknown>): SanitizedA
     distributorId: cleanString(raw.distributorId ?? raw.distributor, FIELD_LIMITS.distributorId),
     name:
       cleanString(raw.name ?? raw.companyName ?? raw.customerName, FIELD_LIMITS.customerName) ||
-      cleanString(raw.customerId ?? raw.custId, FIELD_LIMITS.customerId),
+      cleanString(raw.customerId ?? raw.custId ?? raw.sCustID, FIELD_LIMITS.customerId),
     billingMode: normalizeBillingMode(raw.billingMode),
-    defaultServiceId: cleanString(raw.defaultServiceId ?? raw.serviceId, FIELD_LIMITS.serviceId),
+    defaultServiceId: cleanString(raw.defaultServiceId ?? raw.serviceId ?? raw.sServiceNo, FIELD_LIMITS.serviceId),
     active: raw.active !== false,
   };
 }
 
+function parseBoolFlag(raw: unknown): boolean {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw !== 0;
+  if (typeof raw === 'string') {
+    const v = raw.trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
+  }
+  return false;
+}
+
+function extractIncludedServices(raw: Record<string, unknown>): string[] {
+  const pkgSrc = raw.PkgSvc ?? raw.pkgSvc ?? raw.includedServices;
+  if (!pkgSrc) return [];
+  const arr = Array.isArray(pkgSrc) ? pkgSrc : [pkgSrc];
+  const ids: string[] = [];
+  for (const entry of arr) {
+    if (typeof entry === 'string' || typeof entry === 'number') {
+      const clean = cleanString(entry, FIELD_LIMITS.serviceId);
+      if (clean) ids.push(clean);
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      const clean = cleanString(
+        rec.sServiceNo ?? rec.serviceId ?? rec.ServiceNo ?? rec.code,
+        FIELD_LIMITS.serviceId
+      );
+      if (clean) ids.push(clean);
+    }
+  }
+  return ids.slice(0, 30);
+}
+
 /**
- * One-Way Check Valve (Aurora Level 2a):
- * Projects only non-PII service package codes configured for a customer.
+ * One-Way Check Valve (Aurora Level 2a — ClearStar GetServices):
+ * Projects official `sServiceNo`, `bIsPackage`, `sType` (`N/L` | `S`), and `PkgSvc` child service codes.
  */
 export function sanitizeAuroraServicePackage(
   customerId: string,
   raw: Record<string, unknown>
 ): SanitizedAuroraServicePackage {
-  const sid = cleanString(raw.serviceId ?? raw.packageId ?? raw.code, FIELD_LIMITS.serviceId);
+  const sid = cleanString(
+    raw.sServiceNo ?? raw.ServiceNo ?? raw.serviceId ?? raw.packageId ?? raw.code,
+    FIELD_LIMITS.serviceId
+  );
+  const rawType = cleanString(raw.sType ?? raw.serviceType ?? raw.Type, 10).toUpperCase();
+  const serviceType: 'N/L' | 'S' | '' =
+    rawType === 'N/L' || rawType === 'NL' ? 'N/L' : rawType === 'S' ? 'S' : '';
+  const isPackage = parseBoolFlag(raw.bIsPackage ?? raw.isPackage ?? raw.IsPackage);
+
   return {
     customerId: cleanString(customerId, FIELD_LIMITS.customerId),
     serviceId: sid,
-    displayName: cleanString(raw.displayName ?? raw.name ?? raw.title, 120) || sid,
+    displayName:
+      cleanString(
+        raw.sServiceName ?? raw.sDisplayName ?? raw.displayName ?? raw.sDesc ?? raw.name ?? raw.title,
+        120
+      ) || sid,
     laneId: normalizeLane(raw.laneId),
-    active: raw.active !== false,
+    isPackage,
+    serviceType,
+    includedServices: extractIncludedServices(raw),
+    active: raw.active !== false && raw.bActive !== 'false',
+  };
+}
+
+/**
+ * One-Way Check Valve (Aurora Level 2a Detail — ClearStar GetServiceDetail):
+ * Projects official `iFieldID`, `sColumnName`, `bRequired`, and `DD:` dropdown options from `sDefaultValue`.
+ */
+export function sanitizeAuroraServiceFieldDefinition(
+  raw: Record<string, unknown>
+): SanitizedServiceFieldDefinition | null {
+  const fieldId = cleanString(raw.iFieldID ?? raw.FieldID ?? raw.fieldId, 32);
+  const columnName = cleanString(raw.sColumnName ?? raw.ColumnName ?? raw.columnName, 40);
+  const label =
+    cleanString(
+      raw.sFieldName ?? raw.sLabel ?? raw.sDisplayName ?? raw.label ?? raw.name,
+      100
+    ) ||
+    columnName ||
+    (fieldId ? `Field #${fieldId}` : '');
+
+  if (!fieldId && !columnName) return null;
+
+  const required = parseBoolFlag(raw.bRequired ?? raw.required ?? raw.Required);
+  const rawDefault = raw.sDefaultValue ?? raw.DefaultValue ?? raw.defaultValue;
+  const dropdownOptions = Array.isArray(raw.dropdownOptions)
+    ? raw.dropdownOptions
+        .map((opt) => cleanString(opt, 80))
+        .filter(Boolean)
+        .slice(0, 50)
+    : parseClearStarDropdownOptions(rawDefault);
+
+  return {
+    fieldId,
+    columnName,
+    label,
+    required,
+    dropdownOptions,
+    mappingMode: columnName ? 'location_or_xml' : 'order_fields_xml_only',
   };
 }
 
@@ -156,15 +257,26 @@ export function sanitizeAuroraProfileSummary(
   raw: Record<string, unknown>,
   dryRun = false
 ): SanitizedAuroraProfileSummary {
+  const rawPassFail = raw.PassFailStatus ?? raw.passFailStatus ?? raw.passFailScore;
+  const passFailScore =
+    rawPassFail !== undefined && rawPassFail !== ''
+      ? normalizePassFailScore(rawPassFail)
+      : undefined;
+
   return {
-    profileNumber: cleanProfileNumber(raw.profileNumber ?? raw.profileNo ?? raw.id),
-    customerId: cleanString(raw.customerId || customerId, FIELD_LIMITS.customerId),
+    profileNumber: cleanProfileNumber(
+      raw.sProfNo ?? raw.ProfileNumber ?? raw.profileNumber ?? raw.profileNo ?? raw.id
+    ),
+    customerId: cleanString(raw.customerId || raw.sCustID || customerId, FIELD_LIMITS.customerId),
     distributorId: cleanString(raw.distributorId || distributorId, FIELD_LIMITS.distributorId),
-    serviceId: cleanString(raw.serviceId ?? raw.packageId, FIELD_LIMITS.serviceId) || 'standard',
-    status: normalizeStatus(raw.status ?? raw.orderStatus ?? raw.state),
+    serviceId:
+      cleanString(raw.sServiceNo ?? raw.serviceId ?? raw.packageId, FIELD_LIMITS.serviceId) ||
+      'standard',
+    status: normalizeStatus(raw.status ?? raw.sStatus ?? raw.orderStatus ?? raw.state),
+    ...(passFailScore ? { passFailScore } : {}),
     stage:
       cleanString(raw.stage ?? raw.milestone ?? raw.step, FIELD_LIMITS.stage) ||
-      'Aurora profile summary (PII stripped)',
+      'Profile synced from ClearStar',
     dryRun: Boolean(raw.dryRun ?? dryRun),
     updatedAt: cleanString(raw.updatedAt ?? raw.modifiedAt ?? raw.orderDate, 40) || new Date().toISOString(),
   };
@@ -175,17 +287,21 @@ function sanitizeMilestones(rawList: unknown): SanitizedAuroraMilestone[] {
   return rawList.slice(0, 12).map((item) => {
     const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     return {
-      label: cleanString(rec.label ?? rec.stage ?? rec.step ?? rec.name, 80) || 'Checkpoint',
-      status: normalizeStatus(rec.status ?? rec.state),
-      updatedAt: cleanString(rec.updatedAt ?? rec.timestamp, 40),
+      label:
+        cleanString(
+          rec.label ?? rec.sServiceName ?? rec.stage ?? rec.step ?? rec.name,
+          80
+        ) || 'Checkpoint',
+      status: normalizeStatus(rec.status ?? rec.sStatus ?? rec.state),
+      updatedAt: cleanString(rec.updatedAt ?? rec.timestamp ?? rec.dtCompleted, 40),
     };
   });
 }
 
 /**
- * One-Way Check Valve (Aurora Level 3):
+ * One-Way Check Valve (Aurora Level 3 — ClearStar GetProfileDetail):
  * Strict allowlist projection for Aurora read-only profile detail lookups.
- * Drops SSN, DOB, full addresses, emails, phone numbers, and raw medical/lab results.
+ * Maps official `PassFailStatus` (0/1/2/3) while stripping SSN, DOB, names, emails, addresses, and raw lab/MRO results.
  */
 export function sanitizeOrderStatus(input: {
   profileNumber: unknown;
@@ -193,11 +309,13 @@ export function sanitizeOrderStatus(input: {
   distributorId?: unknown;
   serviceId?: unknown;
   status: unknown;
+  passFailStatus?: unknown;
   stage?: unknown;
   milestones?: unknown;
   dryRun?: boolean;
 }): SanitizedOrderStatus {
   const status = normalizeStatus(input.status);
+  const passFailScore = normalizePassFailScore(input.passFailStatus);
   const milestones = sanitizeMilestones(input.milestones);
   return {
     profileNumber: cleanProfileNumber(input.profileNumber),
@@ -206,7 +324,8 @@ export function sanitizeOrderStatus(input: {
     serviceId: cleanString(input.serviceId, FIELD_LIMITS.serviceId) || 'standard',
     provider: 'aurora',
     status,
-    stage: cleanString(input.stage, FIELD_LIMITS.stage) || 'Status retrieved (PII stripped)',
+    passFailScore,
+    stage: cleanString(input.stage, FIELD_LIMITS.stage) || 'Status verified via ClearStar',
     ...(milestones.length > 0 ? { milestones } : {}),
     dryRun: Boolean(input.dryRun),
     updatedAt: new Date().toISOString(),

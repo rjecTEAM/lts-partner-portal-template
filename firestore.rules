@@ -159,7 +159,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'docId', 'customerId', 'distributorId', 'profileNumber', 'serviceId', 'laneId',
-          'provider', 'status', 'stage', 'registrationId', 'dryRun', 'createdAt', 'updatedAt'
+          'provider', 'status', 'passFailScore', 'stage', 'registrationId', 'dryRun', 'createdAt', 'updatedAt'
         ])
         && data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 128 && data.docId == pathDocId
         && isValidCustomerId(data.customerId, false)
@@ -169,6 +169,7 @@ service cloud.firestore {
         && isValidLane(data.laneId)
         && data.provider in ['screenmenow', 'aurora', 'webccf']
         && data.status in ['invite_sent', 'dry_run_queued', 'pending_collection', 'in_progress', 'completed', 'archived', 'cancelled', 'locked']
+        && (!('passFailScore' in data) || data.passFailScore in ['no_score', 'eligible', 'decisional', 'not_eligible'])
         && data.stage is string && data.stage.size() <= 80
         && data.registrationId is string && data.registrationId.size() <= 64
         && data.dryRun is bool
@@ -432,7 +433,7 @@ service cloud.firestore {
               || (currentUserCustomerId() != '' && existing().customerId == currentUserCustomerId())
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'profileNumber', 'status', 'stage', 'registrationId', 'updatedAt'
+              'profileNumber', 'status', 'passFailScore', 'stage', 'registrationId', 'updatedAt'
             ])
           )
         );

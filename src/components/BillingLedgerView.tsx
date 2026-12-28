@@ -446,61 +446,79 @@ export function BillingLedgerView({
       <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-border-hairline">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-ink-primary">
-            Billing, Invoices &amp; Profit Share
+            {isPartnerAdmin ? 'Billing, Invoices & Profit Share' : 'Billing & Receipts'}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary mt-1.5">
             <span className="font-mono tabular-nums text-ink-primary">
               {activeCustomer
                 ? `${activeCustomer.name} (${activeCustomer.customerId})`
-                : activeCustomerId || 'No customer selected'}
+                : activeCustomerId || 'No account selected'}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Stripe Portal:{' '}
-              <strong className="text-ink-primary font-medium">
-                {diagnostics?.stripePortalConfigured ? 'Configured' : 'Locked (403)'}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
-              Non-PII Ledger Only
-            </span>
+            {isPartnerAdmin ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Stripe Portal:{' '}
+                  <strong className="text-ink-primary font-medium">
+                    {diagnostics?.stripePortalConfigured ? 'Configured' : 'Locked (403)'}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
+                  Non-PII Ledger Only
+                </span>
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
+                  Secure Stripe Billing &amp; Statements
+                </span>
+              </>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={reconcileBusy}
-            onClick={() => void handleSyncAzureBilling()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            {reconcileBusy ? 'Syncing Azure…' : 'Sync Azure Ledger'}
-          </button>
+          {isPartnerAdmin && (
+            <button
+              type="button"
+              disabled={reconcileBusy}
+              onClick={() => void handleSyncAzureBilling()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {reconcileBusy ? 'Syncing Azure…' : 'Sync Azure Ledger'}
+            </button>
+          )}
           <button
             type="button"
             disabled={portalBusy}
             onClick={() => void handleOpenStripePortal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shadow-xs"
           >
             <CreditCard className="w-3.5 h-3.5" />
-            {portalBusy ? 'Opening Portal…' : 'Open Stripe Customer Portal'}
+            {portalBusy
+              ? 'Opening Portal…'
+              : isPartnerAdmin
+                ? 'Open Stripe Customer Portal'
+                : 'Manage Billing & Receipts'}
           </button>
         </div>
       </div>
 
       {/* Quick Customer Doors (Zero Extra Logins) */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <button
           type="button"
           onClick={() => void handleOpenStripePortal()}
-          className="text-left bg-surface border border-border-hairline hover:border-border-strong rounded-lg p-4 transition-colors"
+          className="text-left bg-surface border border-border-hairline hover:border-accent/40 hover:shadow-xs rounded-xl p-4 transition-all"
         >
           <div className="flex items-center justify-between text-accent">
             <span className="text-[11px] font-mono font-semibold uppercase tracking-wider">
-              Stripe Customer Portal
+              {isPartnerAdmin ? 'Stripe Customer Portal' : 'Billing Portal'}
             </span>
             <ExternalLink className="w-3.5 h-3.5" />
           </div>
@@ -508,14 +526,14 @@ export function BillingLedgerView({
             Receipts, Invoices &amp; Cards
           </p>
           <p className="text-xs text-ink-secondary mt-1 leading-relaxed">
-            Magic-link billing portal to download PDF invoices or update payment methods.
+            Download PDF invoices, review paid receipts, or update your payment method.
           </p>
         </button>
 
         <button
           type="button"
           onClick={onNavigateToOrders}
-          className="text-left bg-surface border border-border-hairline hover:border-border-strong rounded-lg p-4 transition-colors"
+          className="text-left bg-surface border border-border-hairline hover:border-accent/40 hover:shadow-xs rounded-xl p-4 transition-all"
         >
           <div className="flex items-center justify-between text-accent">
             <span className="text-[11px] font-mono font-semibold uppercase tracking-wider">
@@ -524,10 +542,10 @@ export function BillingLedgerView({
             <Send className="w-3.5 h-3.5" />
           </div>
           <p className="text-sm font-semibold text-ink-primary mt-1.5">
-            Order a New Test (7 Lanes)
+            {isPartnerAdmin ? 'Order a New Test (7 Lanes)' : 'Order a New Screening'}
           </p>
           <p className="text-xs text-ink-secondary mt-1 leading-relaxed">
-            Launch ScreenMeNow checkout and receive instant WebCCF clinic barcode passes.
+            Send an applicant invite or launch checkout for instant clinic barcode passes.
           </p>
         </button>
 
@@ -535,7 +553,7 @@ export function BillingLedgerView({
           href={instanceConfig.applicantPortalUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-left bg-surface border border-border-hairline hover:border-border-strong rounded-lg p-4 transition-colors block"
+          className="text-left bg-surface border border-border-hairline hover:border-accent/40 hover:shadow-xs rounded-xl p-4 transition-all block"
         >
           <div className="flex items-center justify-between text-accent">
             <span className="text-[11px] font-mono font-semibold uppercase tracking-wider">
@@ -547,7 +565,7 @@ export function BillingLedgerView({
             ClearStar Applicant Portal
           </p>
           <p className="text-xs text-ink-secondary mt-1 leading-relaxed">
-            Donors view active barcodes and MRO-verified results directly inside ClearStar.
+            Applicants view active clinic passes and confidential reports inside ClearStar.
           </p>
         </a>
 
@@ -559,7 +577,7 @@ export function BillingLedgerView({
               buildStatementsCsv(filteredStatements)
             )
           }
-          className="text-left bg-surface border border-border-hairline hover:border-border-strong rounded-lg p-4 transition-colors"
+          className="text-left bg-surface border border-border-hairline hover:border-accent/40 hover:shadow-xs rounded-xl p-4 transition-all"
         >
           <div className="flex items-center justify-between text-accent">
             <span className="text-[11px] font-mono font-semibold uppercase tracking-wider">
@@ -571,13 +589,18 @@ export function BillingLedgerView({
             Download CSV Statement
           </p>
           <p className="text-xs text-ink-secondary mt-1 leading-relaxed">
-            Export non-PII Profile # line items for QuickBooks, Excel, or Google Sheets.
+            Export order reference line items for QuickBooks, Excel, or Google Sheets.
           </p>
         </button>
       </section>
 
       {actionError && (
-        <LockStatePanel error={actionError} onDismiss={() => setActionError(null)} />
+        <LockStatePanel
+          error={actionError}
+          isPartnerAdmin={isPartnerAdmin}
+          supportPhone={instanceConfig.supportPhone}
+          onDismiss={() => setActionError(null)}
+        />
       )}
 
       {feedback && (
@@ -585,54 +608,52 @@ export function BillingLedgerView({
           role="status"
           className={`text-xs px-4 py-2.5 rounded-md border ${
             feedback.type === 'ok'
-              ? 'bg-surface border-border-strong text-status-ok'
-              : 'bg-surface border-border-strong text-status-danger'
+              ? 'bg-status-ok-soft border-status-ok/25 text-status-ok'
+              : 'bg-status-danger-soft border-status-danger/25 text-status-danger'
           }`}
         >
           {feedback.text}
         </div>
       )}
 
-      {/* Sub-navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-md self-start inline-flex overflow-x-auto max-w-full">
-        <button
-          type="button"
-          onClick={() => setSubTab('statements')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-            subTab === 'statements'
-              ? 'bg-surface text-ink-primary shadow-sm'
-              : 'text-ink-secondary hover:text-ink-primary'
-          }`}
-        >
-          Customer Statements ({statements.length})
-        </button>
-        {isPartnerAdmin && (
-          <>
-            <button
-              type="button"
-              onClick={() => setSubTab('commissions')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                subTab === 'commissions'
-                  ? 'bg-surface text-ink-primary shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              Partner Profit Share ({commissions.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('rate_card')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                subTab === 'rate_card'
-                  ? 'bg-surface text-ink-primary shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              Rate Card &amp; OneDrive Import
-            </button>
-          </>
-        )}
-      </div>
+      {/* Sub-navigation Tabs (only show tab bar when Partner/Admin has multiple tabs) */}
+      {isPartnerAdmin && (
+        <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg self-start inline-flex overflow-x-auto max-w-full">
+          <button
+            type="button"
+            onClick={() => setSubTab('statements')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              subTab === 'statements'
+                ? 'bg-surface text-ink-primary shadow-xs'
+                : 'text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            Customer Statements ({statements.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('commissions')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              subTab === 'commissions'
+                ? 'bg-surface text-ink-primary shadow-xs'
+                : 'text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            Partner Profit Share ({commissions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('rate_card')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              subTab === 'rate_card'
+                ? 'bg-surface text-ink-primary shadow-xs'
+                : 'text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            Rate Card &amp; OneDrive Import
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: CUSTOMER STATEMENTS */}
       {subTab === 'statements' && (
@@ -716,12 +737,14 @@ export function BillingLedgerView({
                   ) : filteredStatements.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-ink-muted">
-                        No non-PII billing rows recorded yet for{' '}
+                        No billing line items recorded yet for{' '}
                         <span className="font-mono text-ink-primary">
-                          {activeCustomerId || 'selected customer'}
+                          {activeCustomerId || 'this account'}
                         </span>
-                        . Launch a test from 7-Lane Orders or click Sync Azure Ledger once your
-                        Azure MCP Gateway is live.
+                        .{' '}
+                        {isPartnerAdmin
+                          ? 'Launch a test from 7-Lane Orders or click Sync Azure Ledger once your Azure MCP Gateway is live.'
+                          : 'Order a new screening test or open Manage Billing & Receipts to download past Stripe invoices.'}
                       </td>
                     </tr>
                   ) : (

@@ -60,13 +60,13 @@ export function getScreenMeNowStatus(): SystemLockStatus {
 
   return {
     id: 'screenmenow',
-    label: 'ScreenMeNow',
+    label: 'ScreenMeNow (SendRequestEmailWithNotification2)',
     configured,
     dryRun,
     mode: !configured ? 'locked' : dryRun ? 'dry_run' : 'live',
     missingEnvVars: configured
       ? []
-      : ['AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY (or SMN_USER + SMN_PASS)'],
+      : ['SMN_USER + SMN_PASS (+ CS_BOID) — or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY'],
     baseUrlHost: getSafeHost(
       process.env.SMN_SERVICE_URL,
       'https://www.screenmenow.com/services/sendrequest.asmx'
@@ -82,20 +82,29 @@ export function getAuroraStatus(): SystemLockStatus {
   }
 
   const hasOAuth = isSet('CS_AURORA_CLIENT_ID') && isSet('CS_AURORA_CLIENT_SECRET');
-  const hasBasic = isSet('CS_AURORA_USER') && isSet('CS_AURORA_PASS');
-  const configured = hasOAuth || hasBasic;
+  const hasSoap = isSet('CS_AURORA_USER') && isSet('CS_AURORA_PASS');
+  const configured = hasOAuth || hasSoap;
   const transport = getUpstreamTransport();
+
+  const label =
+    hasSoap && hasOAuth
+      ? 'Aurora (SOAP + OAuth)'
+      : hasSoap
+        ? 'Aurora (ClearStar SOAP)'
+        : hasOAuth
+          ? 'Aurora (OAuth Service Account)'
+          : 'Aurora (Read-Only)';
 
   return {
     id: 'aurora',
-    label: hasOAuth ? 'Aurora Read-Only (OAuth Service Account)' : 'Aurora (Read-Only)',
+    label,
     configured,
     dryRun: false,
     mode: configured ? 'live' : 'locked',
     missingEnvVars: configured
       ? []
       : [
-          'CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY)',
+          'CS_AURORA_USER + CS_AURORA_PASS + CS_BOID (SOAP) or CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (OAuth)',
         ],
     baseUrlHost: getSafeHost(
       process.env.CS_GATEWAY_BASE_URL,
@@ -108,30 +117,36 @@ export function getAuroraStatus(): SystemLockStatus {
 
 export function getWebCcfStatus(): SystemLockStatus {
   if (isAzureGatewayConfigured()) {
-    return buildAzureProxiedStatus('webccf', 'WebCCF / ClearMD (via Azure)', true);
+    return buildAzureProxiedStatus('webccf', 'WebCCF / MRO (via Azure)', true);
   }
 
-  const missing: string[] = [];
-  if (!isSet('WEBCCF_CLIENT_ID')) missing.push('WEBCCF_CLIENT_ID');
-  if (!isSet('WEBCCF_CLIENT_SECRET')) missing.push('WEBCCF_CLIENT_SECRET');
-  if (!isSet('WEBCCF_SOAP_USER')) missing.push('WEBCCF_SOAP_USER');
-  if (!isSet('WEBCCF_SOAP_PASS')) missing.push('WEBCCF_SOAP_PASS');
-
-  const configured = missing.length === 0;
+  const hasOAuth = isSet('WEBCCF_CLIENT_ID') && isSet('WEBCCF_CLIENT_SECRET');
+  const hasSoap = isSet('WEBCCF_SOAP_USER') && isSet('WEBCCF_SOAP_PASS');
+  const configured = hasOAuth || hasSoap;
   const transport = getUpstreamTransport();
+
+  const label =
+    hasOAuth && hasSoap
+      ? 'WebCCF / MRO (OAuth + SOAP)'
+      : hasOAuth
+        ? 'WebCCF / MRO (OAuth)'
+        : 'WebCCF / Medical Review Office';
 
   return {
     id: 'webccf',
-    label: 'WebCCF / ClearMD',
+    label,
     configured,
     dryRun: false,
     mode: configured ? 'live' : 'locked',
     missingEnvVars: configured
       ? []
       : [
-          'AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY (or WEBCCF_CLIENT_ID, WEBCCF_CLIENT_SECRET, WEBCCF_SOAP_USER, WEBCCF_SOAP_PASS)',
+          'WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET (or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY)',
         ],
-    baseUrlHost: getSafeHost(process.env.WEBCCF_BASE_URL, 'https://widget.webccf.com'),
+    baseUrlHost: getSafeHost(
+      process.env.WEBCCF_BASE_URL,
+      'https://www.medicalreviewoffice.com'
+    ),
     readOnly: true,
     transport,
   };
@@ -155,7 +170,7 @@ export function assertSystemConfigured(system: McpId): void {
       code: 'SYSTEM_UNCONFIGURED',
       system,
       missingEnvVars: status.missingEnvVars,
-      error: `${status.label} is locked (403). Configure Azure MCP Gateway secrets or direct ClearStar credentials in Server Secrets.`,
+      error: `${status.label} is locked (403). Add the required secrets in Google AI Studio Settings -> Secrets.`,
     });
   }
 }

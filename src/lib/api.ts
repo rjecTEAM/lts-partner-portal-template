@@ -8,6 +8,7 @@ import type {
   InstanceConfigSnapshot,
   SanitizedAuroraCustomer,
   SanitizedAuroraProfileSummary,
+  SanitizedAuroraServiceDetail,
   SanitizedAuroraServicePackage,
   SanitizedBarcodeResult,
   SanitizedInviteResult,
@@ -128,6 +129,8 @@ export function submitScreenMeNowInvite(params: {
   customerId?: string;
   serviceId: string;
   laneId: ServiceLaneId;
+  firstName: string;
+  lastName: string;
   candidateEmail: string;
   candidateLabel?: string;
 }): Promise<ApiResult<SanitizedInviteResult>> {
@@ -157,6 +160,16 @@ export function fetchAuroraServices(params: {
   );
 }
 
+export function fetchAuroraServiceDetail(params: {
+  customerId?: string;
+  serviceId: string;
+}): Promise<ApiResult<SanitizedAuroraServiceDetail>> {
+  return callProtectedEndpoint<SanitizedAuroraServiceDetail>('/api/mcp/aurora/service-detail', {
+    method: 'POST',
+    body: params,
+  });
+}
+
 export function fetchAuroraProfiles(params: {
   customerId?: string;
   scope?: 'active' | 'archived' | 'all';
@@ -177,10 +190,59 @@ export function fetchAuroraProfiles(params: {
 
 export interface AuroraConnectionTestResponse {
   ok: boolean;
-  authMode: 'oauth_client_credentials' | 'basic_legacy' | 'azure_gateway' | 'unconfigured';
+  authMode:
+    | 'soap_and_oauth'
+    | 'soap_gateway'
+    | 'oauth_client_credentials'
+    | 'azure_gateway'
+    | 'unconfigured';
   gatewayHost: string;
+  serviceAsmxPath: string;
+  profileAsmxPath: string;
   tokenEndpointPath: string;
   boidConfigured: boolean;
+  soapWsdlReachable: boolean;
+  tokenAcquired: boolean;
+  servicesCount?: number;
+  expiresInSeconds?: number;
+  upstreamStatus?: number;
+  message: string;
+  testedAt: string;
+}
+
+export function testAuroraConnection(params: {
+  customerId?: string;
+} = {}): Promise<ApiResult<AuroraConnectionTestResponse>> {
+  return callProtectedEndpoint<AuroraConnectionTestResponse>('/api/mcp/aurora/test-connection', {
+    method: 'POST',
+    body: params,
+  });
+}
+
+export interface ScreenMeNowConnectionTestResponse {
+  ok: boolean;
+  serviceHost: string;
+  servicePath: string;
+  dryRun: boolean;
+  boidConfigured: boolean;
+  wsdlReachable: boolean;
+  notificationUrlConfigured: boolean;
+  message: string;
+  testedAt: string;
+}
+
+export function testScreenMeNowConnection(): Promise<ApiResult<ScreenMeNowConnectionTestResponse>> {
+  return callProtectedEndpoint<ScreenMeNowConnectionTestResponse>(
+    '/api/mcp/screenmenow/test-connection',
+    { method: 'POST', body: {} }
+  );
+}
+
+export interface WebCcfConnectionTestResponse {
+  ok: boolean;
+  authMode: 'oauth_and_soap' | 'oauth_client_credentials' | 'soap_only' | 'azure_gateway' | 'unconfigured';
+  baseHost: string;
+  tokenEndpointPath: string;
   tokenAcquired: boolean;
   expiresInSeconds?: number;
   upstreamStatus?: number;
@@ -188,8 +250,8 @@ export interface AuroraConnectionTestResponse {
   testedAt: string;
 }
 
-export function testAuroraOAuthConnection(): Promise<ApiResult<AuroraConnectionTestResponse>> {
-  return callProtectedEndpoint<AuroraConnectionTestResponse>('/api/mcp/aurora/test-connection', {
+export function testWebCcfConnection(): Promise<ApiResult<WebCcfConnectionTestResponse>> {
+  return callProtectedEndpoint<WebCcfConnectionTestResponse>('/api/mcp/webccf/test-connection', {
     method: 'POST',
     body: {},
   });

@@ -3,8 +3,10 @@ import {
   CUSTOMER_ID_REGEX,
   DISTRIBUTOR_ID_REGEX,
   PROFILE_NUMBER_REGEX,
+  SERVICE_ID_REGEX,
   type SanitizedAuroraCustomer,
   type SanitizedAuroraProfileSummary,
+  type SanitizedAuroraServiceDetail,
   type SanitizedAuroraServicePackage,
   type SanitizedOrderStatus,
 } from '../shared/types.ts';
@@ -12,9 +14,15 @@ import { assertSystemConfigured, FailClosedError } from './errors.ts';
 import {
   sanitizeAuroraCustomer,
   sanitizeAuroraProfileSummary,
+  sanitizeAuroraServiceFieldDefinition,
   sanitizeAuroraServicePackage,
   sanitizeOrderStatus,
 } from '../server/checkValve.ts';
+import {
+  discoverClearStarWsdl,
+  invokeClearStarSoap,
+  localXmlName,
+} from '../server/clearstarSoap.ts';
 import { parseSafeXml, validateAllowlistedHttpsUrl } from '../server/xmlSafe.ts';
 
 export const AuroraListCustomersSchema = z.object({
@@ -25,6 +33,12 @@ export const AuroraListCustomersSchema = z.object({
 
 export const AuroraListServicesSchema = z.object({
   customerId: z.string().regex(CUSTOMER_ID_REGEX, 'Customer ID must match PREFIX_xxxxx format.'),
+  distributorId: z.string().regex(DISTRIBUTOR_ID_REGEX).optional().or(z.literal('')),
+});
+
+export const AuroraServiceDetailSchema = z.object({
+  customerId: z.string().regex(CUSTOMER_ID_REGEX, 'Customer ID must match PREFIX_xxxxx format.'),
+  serviceId: z.string().regex(SERVICE_ID_REGEX, 'Service ID contains invalid characters.'),
   distributorId: z.string().regex(DISTRIBUTOR_ID_REGEX).optional().or(z.literal('')),
 });
 
@@ -44,16 +58,26 @@ export const AuroraLookupSchema = z.object({
 
 export type AuroraListCustomersInput = z.infer<typeof AuroraListCustomersSchema>;
 export type AuroraListServicesInput = z.infer<typeof AuroraListServicesSchema>;
+export type AuroraServiceDetailInput = z.infer<typeof AuroraServiceDetailSchema>;
 export type AuroraListProfilesInput = z.infer<typeof AuroraListProfilesSchema>;
 export type AuroraLookupInput = z.infer<typeof AuroraLookupSchema>;
 
 export interface AuroraConnectionTestResult {
   ok: boolean;
-  authMode: 'oauth_client_credentials' | 'basic_legacy' | 'unconfigured';
+  authMode:
+    | 'soap_and_oauth'
+    | 'soap_gateway'
+    | 'oauth_client_credentials'
+    | 'azure_gateway'
+    | 'unconfigured';
   gatewayHost: string;
+  serviceAsmxPath: string;
+  profileAsmxPath: string;
   tokenEndpointPath: string;
   boidConfigured: boolean;
+  soapWsdlReachable: boolean;
   tokenAcquired: boolean;
+  servicesCount?: number;
   expiresInSeconds?: number;
   upstreamStatus?: number;
   message: string;
@@ -70,15 +94,20 @@ let cachedOAuthToken: {
 
 function findFieldDeep(obj: unknown, candidates: string[]): string | undefined {
   if (!obj || typeof obj !== 'object') return undefined;
+  const lowers = candidates.map((c) => c.toLowerCase());
   const record = obj as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     const val = record[key];
-    if (candidates.some((c) => key.toLowerCase() === c.toLowerCase())) {
-      if (typeof val === 'string' || typeof val === 'number') return String(val);
+    const cleanKey = localXmlName(key).toLowerCase();
+    if (lowers.includes(cleanKey)) {
+      if (typeof val === 'string' || typeof val === 'number') {
+        const s = String(val).trim();
+        if (s !== '') return s;
+      }
     }
     if (val && typeof val === 'object') {
       const nested = findFieldDeep(val, candidates);
-      if (nested) return nested;
+      if (nested !== undefined) return nested;
     }
   }
   return undefined;
@@ -89,10 +118,12 @@ function findArrayDeep(obj: unknown, candidates: string[]): Array<Record<string,
     return obj.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
   }
   if (!obj || typeof obj !== 'object') return [];
+  const lowers = candidates.map((c) => c.toLowerCase());
   const record = obj as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     const val = record[key];
-    if (candidates.some((c) => key.toLowerCase() === c.toLowerCase())) {
+    const cleanKey = localXmlName(key).toLowerCase();
+    if (lowers.includes(cleanKey)) {
       if (Array.isArray(val)) {
         return val.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
       }
@@ -124,6 +155,26 @@ function getAuroraGatewayBaseUrl(): URL {
   );
 }
 
+/**
+ * Official ClearStar Service Gateway endpoint:
+ * - Test:       https://testgateway.clearstar.net/CSGWService/service.asmx
+ * - Production: https://gateway.clearstar.net/CSGWService/service.asmx
+ */
+function getClearStarServiceAsmxUrl(baseUrl: URL): string {
+  const path = sanitizeGatewayPath('CS_SOAP_SERVICE_PATH', '/CSGWService/service.asmx');
+  return new URL(path, baseUrl).toString();
+}
+
+/**
+ * Official ClearStar Profile Gateway endpoint:
+ * - Test:       https://testgateway.clearstar.net/csgwprofile/profile.asmx
+ * - Production: https://gateway.clearstar.net/csgwprofile/profile.asmx
+ */
+function getClearStarProfileAsmxUrl(baseUrl: URL): string {
+  const path = sanitizeGatewayPath('CS_SOAP_PROFILE_PATH', '/csgwprofile/profile.asmx');
+  return new URL(path, baseUrl).toString();
+}
+
 function getAuroraOAuthTokenUrl(baseUrl: URL): URL {
   const fullOverride = process.env.CS_AURORA_TOKEN_URL?.trim();
   if (fullOverride) {
@@ -133,11 +184,52 @@ function getAuroraOAuthTokenUrl(baseUrl: URL): URL {
   return new URL(tokenPath, baseUrl);
 }
 
+function hasSoapCredentials(): boolean {
+  return Boolean(process.env.CS_AURORA_USER?.trim() && process.env.CS_AURORA_PASS?.trim());
+}
+
+function hasOAuthCredentials(): boolean {
+  return Boolean(
+    process.env.CS_AURORA_CLIENT_ID?.trim() && process.env.CS_AURORA_CLIENT_SECRET?.trim()
+  );
+}
+
+function shouldUseSoapTransport(): boolean {
+  const forced = (process.env.CS_AURORA_TRANSPORT ?? 'auto').trim().toLowerCase();
+  if (forced === 'soap') return true;
+  if (forced === 'rest') return false;
+  return hasSoapCredentials();
+}
+
+function resolveSoapCredentials(): { username: string; password: string; boid: string } {
+  const username = process.env.CS_AURORA_USER?.trim() ?? '';
+  const password = process.env.CS_AURORA_PASS?.trim() ?? '';
+  const boid = process.env.CS_BOID?.trim() ?? '';
+  if (!username || !password) {
+    throw new FailClosedError({
+      status: 403,
+      code: 'SYSTEM_UNCONFIGURED',
+      system: 'aurora',
+      missingEnvVars: ['CS_AURORA_USER', 'CS_AURORA_PASS', 'CS_BOID'],
+      error:
+        'ClearStar SOAP Gateway requires CS_AURORA_USER, CS_AURORA_PASS, and CS_BOID in Settings -> Secrets.',
+    });
+  }
+  if (!boid) {
+    throw new FailClosedError({
+      status: 403,
+      code: 'SYSTEM_UNCONFIGURED',
+      system: 'aurora',
+      missingEnvVars: ['CS_BOID'],
+      error: 'ClearStar SOAP Gateway requires Business Owner ID (CS_BOID) on every request.',
+    });
+  }
+  return { username, password, boid };
+}
+
 /**
  * Exchanges ClearStar Aurora Service Account OAuth Credentials
  * (CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET) for a short-lived Bearer token.
- * Supports both form-body client_credentials and Basic-header client_credentials
- * (configurable via CS_AURORA_TOKEN_AUTH_METHOD=body|basic).
  */
 async function acquireAuroraOAuthToken(
   baseUrl: URL,
@@ -224,7 +316,6 @@ async function acquireAuroraOAuthToken(
 
   const rawExpires = Number(tokenJson.expires_in ?? 900);
   const expiresInSeconds = Number.isFinite(rawExpires) && rawExpires > 60 ? Math.round(rawExpires) : 900;
-  // Refresh 60 seconds early to avoid mid-request expiration
   cachedOAuthToken = {
     cacheKey,
     accessToken,
@@ -235,105 +326,18 @@ async function acquireAuroraOAuthToken(
   return { accessToken, expiresInSeconds, tokenUrl };
 }
 
-async function resolveAuroraAuthHeader(baseUrl: URL): Promise<{
-  authorization: string;
-  authMode: 'oauth_client_credentials' | 'basic_legacy';
-}> {
-  const hasOAuth = Boolean(
-    process.env.CS_AURORA_CLIENT_ID?.trim() && process.env.CS_AURORA_CLIENT_SECRET?.trim()
-  );
-  if (hasOAuth) {
+async function resolveOptionalSoapOAuthHeaders(baseUrl: URL): Promise<Record<string, string>> {
+  if (
+    hasOAuthCredentials() &&
+    (process.env.CS_AURORA_USE_OAUTH_ON_SOAP ?? 'false').trim().toLowerCase() === 'true'
+  ) {
     const { accessToken } = await acquireAuroraOAuthToken(baseUrl);
-    return {
-      authorization: `Bearer ${accessToken}`,
-      authMode: 'oauth_client_credentials',
-    };
+    return { Authorization: `Bearer ${accessToken}` };
   }
-
-  const auroraUser = process.env.CS_AURORA_USER?.trim() ?? '';
-  const auroraPass = process.env.CS_AURORA_PASS?.trim() ?? '';
-  return {
-    authorization: `Basic ${Buffer.from(`${auroraUser}:${auroraPass}`).toString('base64')}`,
-    authMode: 'basic_legacy',
-  };
+  return {};
 }
 
-/**
- * Safe zero-PII diagnostic test verifying that CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET
- * can exchange for an OAuth Bearer token at ClearStar Gateway without returning any secret/token.
- */
-export async function testDirectAuroraConnection(): Promise<AuroraConnectionTestResult> {
-  const testedAt = new Date().toISOString();
-  const baseUrl = getAuroraGatewayBaseUrl();
-  const tokenUrl = getAuroraOAuthTokenUrl(baseUrl);
-  const boidConfigured = Boolean(process.env.CS_BOID?.trim());
-
-  const hasOAuth = Boolean(
-    process.env.CS_AURORA_CLIENT_ID?.trim() && process.env.CS_AURORA_CLIENT_SECRET?.trim()
-  );
-  const hasBasic = Boolean(
-    process.env.CS_AURORA_USER?.trim() && process.env.CS_AURORA_PASS?.trim()
-  );
-
-  if (!hasOAuth && !hasBasic) {
-    return {
-      ok: false,
-      authMode: 'unconfigured',
-      gatewayHost: baseUrl.host,
-      tokenEndpointPath: tokenUrl.pathname,
-      boidConfigured,
-      tokenAcquired: false,
-      message:
-        'Aurora is locked (403). Add CS_AURORA_CLIENT_ID and CS_AURORA_CLIENT_SECRET in Settings -> Secrets.',
-      testedAt,
-    };
-  }
-
-  if (hasOAuth) {
-    try {
-      const { expiresInSeconds } = await acquireAuroraOAuthToken(baseUrl, true);
-      return {
-        ok: true,
-        authMode: 'oauth_client_credentials',
-        gatewayHost: baseUrl.host,
-        tokenEndpointPath: tokenUrl.pathname,
-        boidConfigured,
-        tokenAcquired: true,
-        expiresInSeconds,
-        upstreamStatus: 200,
-        message: `OAuth 2.0 Bearer token acquired from ${baseUrl.host}${tokenUrl.pathname} (expires in ${expiresInSeconds}s).`,
-        testedAt,
-      };
-    } catch (err) {
-      const status = err instanceof FailClosedError ? err.payload.status : 502;
-      return {
-        ok: false,
-        authMode: 'oauth_client_credentials',
-        gatewayHost: baseUrl.host,
-        tokenEndpointPath: tokenUrl.pathname,
-        boidConfigured,
-        tokenAcquired: false,
-        upstreamStatus: status,
-        message: err instanceof Error ? err.message : 'OAuth token handshake failed.',
-        testedAt,
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    authMode: 'basic_legacy',
-    gatewayHost: baseUrl.host,
-    tokenEndpointPath: '(Basic Auth legacy mode)',
-    boidConfigured,
-    tokenAcquired: false,
-    message:
-      'Legacy Basic Auth secrets present. Prefer ClearStar Service Account OAuth (CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET).',
-    testedAt,
-  };
-}
-
-async function fetchDirectAuroraJsonOrXml(
+async function fetchDirectAuroraRest(
   endpointPath: string,
   params: Record<string, string | undefined>
 ): Promise<{ parsed: unknown; isTestGateway: boolean }> {
@@ -348,7 +352,15 @@ async function fetchDirectAuroraJsonOrXml(
     if (v !== undefined && v !== '') endpoint.searchParams.set(k, v);
   }
 
-  const { authorization } = await resolveAuroraAuthHeader(baseUrl);
+  let authorization = '';
+  if (hasOAuthCredentials()) {
+    const { accessToken } = await acquireAuroraOAuthToken(baseUrl);
+    authorization = `Bearer ${accessToken}`;
+  } else {
+    const user = process.env.CS_AURORA_USER?.trim() ?? '';
+    const pass = process.env.CS_AURORA_PASS?.trim() ?? '';
+    authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+  }
 
   const response = await fetch(endpoint.toString(), {
     method: 'GET',
@@ -392,14 +404,154 @@ async function fetchDirectAuroraJsonOrXml(
 }
 
 /**
+ * Safe zero-PII diagnostic test verifying Aurora Gateway connectivity.
+ * - Checks live ClearStar SOAP WSDL (`CSGWService/service.asmx?WSDL`) and optionally executes
+ *   a zero-PII `GetServices` call when `customerId` + SOAP credentials are provided.
+ * - Verifies OAuth 2.0 Service Account handshake when `CS_AURORA_CLIENT_ID` + `CS_AURORA_CLIENT_SECRET` are set.
+ */
+export async function testDirectAuroraConnection(
+  sampleCustomerId?: string
+): Promise<AuroraConnectionTestResult> {
+  const testedAt = new Date().toISOString();
+  const baseUrl = getAuroraGatewayBaseUrl();
+  const serviceAsmxUrl = new URL(getClearStarServiceAsmxUrl(baseUrl));
+  const profileAsmxUrl = new URL(getClearStarProfileAsmxUrl(baseUrl));
+  const tokenUrl = getAuroraOAuthTokenUrl(baseUrl);
+  const boidConfigured = Boolean(process.env.CS_BOID?.trim());
+
+  const soapReady = hasSoapCredentials();
+  const oauthReady = hasOAuthCredentials();
+
+  if (!soapReady && !oauthReady) {
+    return {
+      ok: false,
+      authMode: 'unconfigured',
+      gatewayHost: baseUrl.host,
+      serviceAsmxPath: serviceAsmxUrl.pathname,
+      profileAsmxPath: profileAsmxUrl.pathname,
+      tokenEndpointPath: tokenUrl.pathname,
+      boidConfigured,
+      soapWsdlReachable: false,
+      tokenAcquired: false,
+      message:
+        'Aurora is locked (403). Add CS_AURORA_USER + CS_AURORA_PASS + CS_BOID (SOAP) or CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (OAuth) in Settings -> Secrets.',
+      testedAt,
+    };
+  }
+
+  const authMode: AuroraConnectionTestResult['authMode'] =
+    soapReady && oauthReady
+      ? 'soap_and_oauth'
+      : soapReady
+        ? 'soap_gateway'
+        : 'oauth_client_credentials';
+
+  let soapWsdlReachable = false;
+  let servicesCount: number | undefined;
+  let tokenAcquired = false;
+  let expiresInSeconds: number | undefined;
+  const notes: string[] = [];
+
+  if (soapReady) {
+    const wsdl = await discoverClearStarWsdl(serviceAsmxUrl, 'GetServices');
+    soapWsdlReachable = Boolean(wsdl?.discoveredViaWsdl);
+    if (soapWsdlReachable) {
+      notes.push(`ClearStar SOAP WSDL reachable (${serviceAsmxUrl.pathname})`);
+    } else {
+      notes.push(`SOAP WSDL probe did not return GetServices on ${serviceAsmxUrl.host}`);
+    }
+
+    if (boidConfigured && sampleCustomerId && CUSTOMER_ID_REGEX.test(sampleCustomerId)) {
+      try {
+        const services = await listDirectAuroraServices({ customerId: sampleCustomerId });
+        servicesCount = services.length;
+        notes.push(`GetServices succeeded for ${sampleCustomerId} (${services.length} package(s))`);
+      } catch (err) {
+        return {
+          ok: false,
+          authMode,
+          gatewayHost: baseUrl.host,
+          serviceAsmxPath: serviceAsmxUrl.pathname,
+          profileAsmxPath: profileAsmxUrl.pathname,
+          tokenEndpointPath: tokenUrl.pathname,
+          boidConfigured,
+          soapWsdlReachable,
+          tokenAcquired: false,
+          upstreamStatus: err instanceof FailClosedError ? err.payload.status : 502,
+          message: err instanceof Error ? err.message : 'ClearStar GetServices test failed.',
+          testedAt,
+        };
+      }
+    } else if (!boidConfigured) {
+      notes.push('CS_BOID is not set yet (required on every ClearStar SOAP request)');
+    }
+  }
+
+  if (oauthReady) {
+    try {
+      const tokenResult = await acquireAuroraOAuthToken(baseUrl, true);
+      tokenAcquired = true;
+      expiresInSeconds = tokenResult.expiresInSeconds;
+      notes.push(
+        `OAuth Bearer token acquired from ${baseUrl.host}${tokenUrl.pathname} (${expiresInSeconds}s)`
+      );
+    } catch (err) {
+      if (!soapReady) {
+        return {
+          ok: false,
+          authMode,
+          gatewayHost: baseUrl.host,
+          serviceAsmxPath: serviceAsmxUrl.pathname,
+          profileAsmxPath: profileAsmxUrl.pathname,
+          tokenEndpointPath: tokenUrl.pathname,
+          boidConfigured,
+          soapWsdlReachable,
+          tokenAcquired: false,
+          upstreamStatus: err instanceof FailClosedError ? err.payload.status : 502,
+          message: err instanceof Error ? err.message : 'Aurora OAuth token handshake failed.',
+          testedAt,
+        };
+      }
+      notes.push(
+        `OAuth probe note: ${err instanceof Error ? err.message : 'token endpoint unavailable'}`
+      );
+    }
+  }
+
+  const ok = Boolean(
+    (soapReady && (servicesCount !== undefined || soapWsdlReachable) && boidConfigured) ||
+      tokenAcquired
+  );
+
+  return {
+    ok,
+    authMode,
+    gatewayHost: baseUrl.host,
+    serviceAsmxPath: serviceAsmxUrl.pathname,
+    profileAsmxPath: profileAsmxUrl.pathname,
+    tokenEndpointPath: tokenUrl.pathname,
+    boidConfigured,
+    soapWsdlReachable,
+    tokenAcquired,
+    servicesCount,
+    expiresInSeconds,
+    upstreamStatus: ok ? 200 : 502,
+    message: notes.join(' · ') || 'Aurora diagnostics completed.',
+    testedAt,
+  };
+}
+
+/**
  * Aurora Level 1 (Read-Only): Account / BOID / Distributor -> Customer List.
+ * Note: ClearStar SOAP Gateway's official docs pre-assign CustID per customer;
+ * this list endpoint connects to OAuth/REST or Azure Hub when available.
  */
 export async function listDirectAuroraCustomers(
   rawInput: AuroraListCustomersInput
 ): Promise<SanitizedAuroraCustomer[]> {
   const input = AuroraListCustomersSchema.parse(rawInput);
   const path = sanitizeGatewayPath('CS_AURORA_CUSTOMERS_PATH', '/api/v1/customers');
-  const { parsed } = await fetchDirectAuroraJsonOrXml(path, {
+  const { parsed } = await fetchDirectAuroraRest(path, {
     distributorId: input.distributorId || undefined,
     search: input.search || undefined,
     limit: String(input.limit),
@@ -413,20 +565,56 @@ export async function listDirectAuroraCustomers(
 }
 
 /**
- * Aurora Level 2a (Read-Only): Customer -> Active Service Package IDs.
- * Output feeds directly into ScreenMeNow to auto-fill valid serviceId options.
+ * Aurora Level 2a (Read-Only — Official ClearStar `GetServices`):
+ * Calls `POST ${CS_GATEWAY_BASE_URL}/CSGWService/service.asmx` (`GetServices`)
+ * returning `<Service>` nodes (`sServiceNo`, `bIsPackage`, `sType`, `PkgSvc`).
  */
 export async function listDirectAuroraServices(
   rawInput: AuroraListServicesInput
 ): Promise<SanitizedAuroraServicePackage[]> {
+  assertSystemConfigured('aurora');
   const input = AuroraListServicesSchema.parse(rawInput);
-  const path = sanitizeGatewayPath('CS_AURORA_SERVICES_PATH', '/api/v1/customers/services');
-  const { parsed } = await fetchDirectAuroraJsonOrXml(path, {
-    customerId: input.customerId,
-    distributorId: input.distributorId || undefined,
-  });
+  const baseUrl = getAuroraGatewayBaseUrl();
 
-  const rows = findArrayDeep(parsed, ['services', 'service', 'packages', 'items', 'data']);
+  let parsed: unknown;
+  if (shouldUseSoapTransport()) {
+    const creds = resolveSoapCredentials();
+    const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
+    const serviceNs =
+      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/Service';
+
+    const soapResult = await invokeClearStarSoap({
+      asmxUrl: getClearStarServiceAsmxUrl(baseUrl),
+      allowedHosts: ['clearstar.net'],
+      label: 'ClearStar Service Gateway',
+      system: 'aurora',
+      operationName: 'GetServices',
+      fallbackNamespace: serviceNs,
+      canonicalParams: {
+        username: creds.username,
+        password: creds.password,
+        boid: creds.boid,
+        customerId: input.customerId,
+      },
+      defaultOrderedParams: [
+        ['sUserName', creds.username],
+        ['sPassword', creds.password],
+        ['iBOID', creds.boid],
+        ['sCustID', input.customerId],
+      ],
+      extraHeaders,
+    });
+    parsed = soapResult.parsed;
+  } else {
+    const path = sanitizeGatewayPath('CS_AURORA_SERVICES_PATH', '/api/v1/customers/services');
+    const restResult = await fetchDirectAuroraRest(path, {
+      customerId: input.customerId,
+      distributorId: input.distributorId || undefined,
+    });
+    parsed = restResult.parsed;
+  }
+
+  const rows = findArrayDeep(parsed, ['Service', 'services', 'packages', 'items', 'data']);
   return rows
     .slice(0, 100)
     .map((row) => sanitizeAuroraServicePackage(input.customerId, row))
@@ -434,15 +622,91 @@ export async function listDirectAuroraServices(
 }
 
 /**
+ * Aurora Level 2a Field Schema (Read-Only — Official ClearStar `GetServiceDetail`):
+ * Calls `POST ${CS_GATEWAY_BASE_URL}/CSGWService/service.asmx` (`GetServiceDetail`)
+ * returning `iFieldID`, `sColumnName`, `bRequired`, and `DD:` dropdown options in `sDefaultValue`.
+ * Required for `sType = N/L` services before invoking `AddOrderToProfile`.
+ */
+export async function getDirectAuroraServiceDetail(
+  rawInput: AuroraServiceDetailInput
+): Promise<SanitizedAuroraServiceDetail> {
+  assertSystemConfigured('aurora');
+  const input = AuroraServiceDetailSchema.parse(rawInput);
+  const baseUrl = getAuroraGatewayBaseUrl();
+
+  let parsed: unknown;
+  if (shouldUseSoapTransport()) {
+    const creds = resolveSoapCredentials();
+    const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
+    const serviceNs =
+      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/Service';
+
+    const soapResult = await invokeClearStarSoap({
+      asmxUrl: getClearStarServiceAsmxUrl(baseUrl),
+      allowedHosts: ['clearstar.net'],
+      label: 'ClearStar Service Gateway',
+      system: 'aurora',
+      operationName: 'GetServiceDetail',
+      fallbackNamespace: serviceNs,
+      canonicalParams: {
+        username: creds.username,
+        password: creds.password,
+        boid: creds.boid,
+        customerId: input.customerId,
+        serviceNo: input.serviceId,
+      },
+      defaultOrderedParams: [
+        ['sUserName', creds.username],
+        ['sPassword', creds.password],
+        ['iBOID', creds.boid],
+        ['sCustID', input.customerId],
+        ['sServiceNo', input.serviceId],
+      ],
+      extraHeaders,
+    });
+    parsed = soapResult.parsed;
+  } else {
+    const path = sanitizeGatewayPath('CS_AURORA_SERVICE_DETAIL_PATH', '/api/v1/customers/service-detail');
+    const restResult = await fetchDirectAuroraRest(path, {
+      customerId: input.customerId,
+      serviceId: input.serviceId,
+      distributorId: input.distributorId || undefined,
+    });
+    parsed = restResult.parsed;
+  }
+
+  const rawFields = findArrayDeep(parsed, [
+    'Field',
+    'ServiceField',
+    'OrderField',
+    'Fields',
+    'fields',
+    'items',
+    'data',
+  ]);
+  const fields = rawFields
+    .slice(0, 100)
+    .map((f) => sanitizeAuroraServiceFieldDefinition(f))
+    .filter((f): f is NonNullable<typeof f> => f !== null);
+
+  return {
+    customerId: input.customerId,
+    serviceId: input.serviceId,
+    fields,
+    recommendedMapping: 'sOrderFieldsXML',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
  * Aurora Level 2b (Read-Only): Customer -> Paginated 16-digit Profile # Summary List.
- * Eliminates manual Profile # typing and enables click-to-drill-down to Aurora Detail + WebCCF.
  */
 export async function listDirectAuroraProfiles(
   rawInput: AuroraListProfilesInput
 ): Promise<SanitizedAuroraProfileSummary[]> {
   const input = AuroraListProfilesSchema.parse(rawInput);
   const path = sanitizeGatewayPath('CS_AURORA_PROFILES_PATH', '/api/v1/orders');
-  const { parsed, isTestGateway } = await fetchDirectAuroraJsonOrXml(path, {
+  const { parsed, isTestGateway } = await fetchDirectAuroraRest(path, {
     customerId: input.customerId,
     distributorId: input.distributorId || undefined,
     scope: input.scope,
@@ -459,27 +723,81 @@ export async function listDirectAuroraProfiles(
 }
 
 /**
- * Aurora Level 3 (Read-Only): Single 16-digit Profile # -> Sanitized Detail & Milestones.
- * Write operations are permanently disabled. All PII & raw results are stripped
- * by sanitizeOrderStatus() before returning.
+ * Aurora Level 3 (Read-Only — Official ClearStar `GetProfileDetail`):
+ * Calls `POST ${CS_GATEWAY_BASE_URL}/csgwprofile/profile.asmx` (`GetProfileDetail`),
+ * parses `<ErrorStatus>` and official `PassFailStatus` (`0/1/2/3`), and strips ALL donor PII
+ * and medical/lab results via `sanitizeOrderStatus()`.
  */
 export async function getDirectAuroraOrderStatus(
   rawInput: AuroraLookupInput
 ): Promise<SanitizedOrderStatus> {
+  assertSystemConfigured('aurora');
   const input = AuroraLookupSchema.parse(rawInput);
-  const path = sanitizeGatewayPath('CS_AURORA_STATUS_PATH', '/api/v1/orders/status');
-  const { parsed, isTestGateway } = await fetchDirectAuroraJsonOrXml(path, {
-    profileNumber: input.profileNumber,
-    customerId: input.customerId,
-    scope: input.scope,
-  });
+  const baseUrl = getAuroraGatewayBaseUrl();
 
-  const statusVal = findFieldDeep(parsed, ['status', 'orderStatus', 'state']) ?? 'in_progress';
+  let parsed: unknown;
+  let isTestGateway = baseUrl.hostname.includes('testgateway');
+
+  if (shouldUseSoapTransport()) {
+    const creds = resolveSoapCredentials();
+    const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
+    const profileNs =
+      process.env.CS_SOAP_PROFILE_NS?.trim() || 'http://clearstar.net/Gateway/Profile';
+
+    const soapResult = await invokeClearStarSoap({
+      asmxUrl: getClearStarProfileAsmxUrl(baseUrl),
+      allowedHosts: ['clearstar.net'],
+      label: 'ClearStar Profile Gateway',
+      system: 'aurora',
+      operationName: 'GetProfileDetail',
+      fallbackNamespace: profileNs,
+      canonicalParams: {
+        username: creds.username,
+        password: creds.password,
+        boid: creds.boid,
+        customerId: input.customerId,
+        profileNumber: input.profileNumber,
+      },
+      defaultOrderedParams: [
+        ['sUserName', creds.username],
+        ['sPassword', creds.password],
+        ['iBOID', creds.boid],
+        ['sCustID', input.customerId],
+        ['sProfNo', input.profileNumber],
+      ],
+      extraHeaders,
+    });
+    parsed = soapResult.parsed;
+    isTestGateway = soapResult.isTestGateway;
+  } else {
+    const path = sanitizeGatewayPath('CS_AURORA_STATUS_PATH', '/api/v1/orders/status');
+    const restResult = await fetchDirectAuroraRest(path, {
+      profileNumber: input.profileNumber,
+      customerId: input.customerId,
+      scope: input.scope,
+    });
+    parsed = restResult.parsed;
+    isTestGateway = restResult.isTestGateway;
+  }
+
+  const statusVal =
+    findFieldDeep(parsed, ['sStatus', 'ProfileStatus', 'status', 'orderStatus', 'state']) ??
+    'in_progress';
+  const passFailVal = findFieldDeep(parsed, ['PassFailStatus', 'iPassFailStatus', 'passFailScore']);
   const stageVal =
-    findFieldDeep(parsed, ['stage', 'step', 'milestone']) ??
-    'Retrieved via Aurora (PII stripped)';
-  const serviceVal = findFieldDeep(parsed, ['serviceId', 'service', 'packageId']) ?? 'standard';
-  const milestones = findArrayDeep(parsed, ['milestones', 'steps', 'events', 'history']);
+    findFieldDeep(parsed, ['sStatusDesc', 'stage', 'step', 'milestone']) ??
+    'Verified via ClearStar GetProfileDetail';
+  const serviceVal =
+    findFieldDeep(parsed, ['sServiceNo', 'ServiceNo', 'serviceId', 'service', 'packageId']) ??
+    'standard';
+  const milestones = findArrayDeep(parsed, [
+    'Order',
+    'Service',
+    'milestones',
+    'steps',
+    'events',
+    'history',
+  ]);
 
   return sanitizeOrderStatus({
     profileNumber: input.profileNumber,
@@ -487,6 +805,7 @@ export async function getDirectAuroraOrderStatus(
     distributorId: input.distributorId ?? '',
     serviceId: serviceVal,
     status: statusVal,
+    passFailStatus: passFailVal,
     stage: stageVal,
     milestones,
     dryRun: isTestGateway,

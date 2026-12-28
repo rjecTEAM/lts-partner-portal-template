@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Building2,
+  Check,
   Cloud,
+  Copy,
   DownloadCloud,
+  ExternalLink,
   Eye,
   Lock,
   Plus,
@@ -10,6 +13,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  Webhook,
 } from 'lucide-react';
 import {
   collection,
@@ -25,7 +29,12 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useCustomer } from '../context/CustomerContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { fetchAuroraCustomers, testAuroraOAuthConnection } from '../lib/api';
+import {
+  fetchAuroraCustomers,
+  testAuroraConnection,
+  testScreenMeNowConnection,
+  testWebCcfConnection,
+} from '../lib/api';
 import {
   ALLOWED_BILLING_MODES,
   ALLOWED_MCPS,
@@ -90,23 +99,54 @@ export function AdminTenantsView({
   const [custStripeInput, setCustStripeInput] = useState('');
   const [custBusy, setCustBusy] = useState(false);
   const [auroraSyncBusy, setAuroraSyncBusy] = useState(false);
-  const [auroraTestBusy, setAuroraTestBusy] = useState(false);
+  const [testingSystem, setTestingSystem] = useState<McpId | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
-  const handleTestAuroraOAuth = async () => {
-    setFeedback(null);
-    setAuroraTestBusy(true);
+  const webhookDisplayUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${diagnostics?.notificationWebhookPath ?? '/api/webhooks/clearstar/notify'}`
+      : '/api/webhooks/clearstar/notify';
+
+  const handleCopyWebhook = async () => {
     try {
-      const resp = await testAuroraOAuthConnection();
-      if (!resp.ok) {
-        setFeedback({ type: 'err', text: resp.error.error });
-        return;
+      await navigator.clipboard.writeText(webhookDisplayUrl);
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 2000);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const handleTestSystemConnection = async (system: McpId) => {
+    setFeedback(null);
+    setTestingSystem(system);
+    try {
+      if (system === 'aurora') {
+        const resp = await testAuroraConnection({
+          customerId: activeCustomerId || undefined,
+        });
+        if (!resp.ok) {
+          setFeedback({ type: 'err', text: resp.error.error });
+          return;
+        }
+        setFeedback({ type: resp.data.ok ? 'ok' : 'err', text: resp.data.message });
+      } else if (system === 'screenmenow') {
+        const resp = await testScreenMeNowConnection();
+        if (!resp.ok) {
+          setFeedback({ type: 'err', text: resp.error.error });
+          return;
+        }
+        setFeedback({ type: resp.data.ok ? 'ok' : 'err', text: resp.data.message });
+      } else {
+        const resp = await testWebCcfConnection();
+        if (!resp.ok) {
+          setFeedback({ type: 'err', text: resp.error.error });
+          return;
+        }
+        setFeedback({ type: resp.data.ok ? 'ok' : 'err', text: resp.data.message });
       }
-      setFeedback({
-        type: resp.data.ok ? 'ok' : 'err',
-        text: resp.data.message,
-      });
     } finally {
-      setAuroraTestBusy(false);
+      setTestingSystem(null);
     }
   };
 
@@ -412,33 +452,51 @@ export function AdminTenantsView({
             tags, inspect Azure MCP Gateway lock state, and manage RBAC allowlists.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            disabled={auroraTestBusy}
-            onClick={() => void handleTestAuroraOAuth()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            disabled={testingSystem !== null}
+            onClick={() => void handleTestSystemConnection('aurora')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-accent" />
-            {auroraTestBusy ? 'Testing OAuth…' : 'Test Aurora OAuth'}
+            {testingSystem === 'aurora' ? 'Testing Aurora…' : 'Test Aurora'}
+          </button>
+          <button
+            type="button"
+            disabled={testingSystem !== null}
+            onClick={() => void handleTestSystemConnection('screenmenow')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+            {testingSystem === 'screenmenow' ? 'Testing SMN…' : 'Test ScreenMeNow'}
+          </button>
+          <button
+            type="button"
+            disabled={testingSystem !== null}
+            onClick={() => void handleTestSystemConnection('webccf')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+            {testingSystem === 'webccf' ? 'Testing WebCCF…' : 'Test WebCCF'}
           </button>
           <button
             type="button"
             disabled={auroraSyncBusy}
             onClick={() => void handleSyncAuroraCustomers()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
           >
             <DownloadCloud className="w-3.5 h-3.5" />
-            {auroraSyncBusy ? 'Syncing Aurora…' : 'Sync Aurora Customers'}
+            {auroraSyncBusy ? 'Syncing…' : 'Sync Customers'}
           </button>
           <button
             type="button"
             disabled={diagnosticsLoading}
             onClick={() => void refreshDiagnostics()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Recheck Locks
+            Recheck
           </button>
           <button
             type="button"
@@ -455,7 +513,7 @@ export function AdminTenantsView({
       </div>
 
       {/* Hub-and-Spoke Azure Gateway & Single-Stripe-Key Status Strip */}
-      <section className="bg-surface border border-border-hairline rounded-lg p-5">
+      <section className="bg-surface border border-border-hairline rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-accent" />
@@ -463,9 +521,20 @@ export function AdminTenantsView({
               Upstream Transport &amp; Instance Scope
             </h2>
           </div>
-          <span className="text-xs font-mono text-ink-muted">
-            Contract v{diagnostics?.contractVersion ?? instanceConfig.contractVersion}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <a
+              href="/api/mcp/manifests/registry"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-accent hover:text-accent-hover font-mono"
+            >
+              registry.mcp.json
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <span className="font-mono text-ink-muted">
+              Contract v{diagnostics?.contractVersion ?? instanceConfig.contractVersion}
+            </span>
+          </div>
         </div>
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div>
@@ -498,14 +567,60 @@ export function AdminTenantsView({
             </p>
           </div>
           <div>
-            <p className="text-ink-muted">Stripe Connect Payout Tag</p>
-            <p className="font-medium text-ink-primary mt-0.5">
-              {diagnostics?.stripeConnectConfigured
-                ? 'Connected Account Linked'
-                : 'Not Linked (Direct LTS)'}
+            <p className="text-ink-muted">ClearStar BOID (CS_BOID)</p>
+            <p
+              className={`font-medium mt-0.5 ${
+                diagnostics?.sharedBoidConfigured ? 'text-status-ok' : 'text-status-warn'
+              }`}
+            >
+              {diagnostics?.sharedBoidConfigured ? 'Configured in Secrets' : 'Not set yet'}
             </p>
           </div>
         </div>
+      </section>
+
+      {/* Official ClearStar Real-Time Status Notification Webhook Card */}
+      <section className="bg-surface border border-border-hairline rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Webhook className="w-4 h-4 text-accent shrink-0" />
+            <h2 className="text-sm font-semibold text-ink-primary">
+              ClearStar Real-Time Status Notification Webhook
+            </h2>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                diagnostics?.clearStarNotifyTokenConfigured
+                  ? 'bg-status-ok-soft text-status-ok'
+                  : 'bg-status-warn-soft text-status-warn'
+              }`}
+            >
+              {diagnostics?.clearStarNotifyTokenConfigured
+                ? 'CLEARSTAR_NOTIFY_TOKEN Active'
+                : 'Set CLEARSTAR_NOTIFY_TOKEN in Secrets'}
+            </span>
+          </div>
+          <p className="text-xs text-ink-secondary leading-relaxed">
+            Automatically sent as <span className="font-mono">notificationUrl</span> in{' '}
+            <span className="font-mono">SendRequestEmailWithNotification2</span>. Receives{' '}
+            <span className="font-mono">prof_no</span>, <span className="font-mono">custid</span>,
+            and <span className="font-mono">status</span> (In Progress / Complete / Cancelled).
+          </p>
+          <p className="text-xs font-mono text-ink-primary bg-surface-muted px-3 py-1.5 rounded border border-border-hairline truncate select-all">
+            {webhookDisplayUrl}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleCopyWebhook()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap shrink-0 self-start lg:self-center"
+        >
+          {copiedWebhook ? (
+            <Check className="w-3.5 h-3.5 text-status-ok" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          {copiedWebhook ? 'Copied URL' : 'Copy Webhook URL'}
+        </button>
       </section>
 
       {feedback && (
@@ -513,8 +628,8 @@ export function AdminTenantsView({
           role="status"
           className={`text-xs px-4 py-2.5 rounded-md border ${
             feedback.type === 'ok'
-              ? 'bg-surface border-border-strong text-status-ok'
-              : 'bg-surface border-border-strong text-status-danger'
+              ? 'bg-status-ok-soft border-status-ok/25 text-status-ok'
+              : 'bg-status-danger-soft border-status-danger/25 text-status-danger'
           }`}
         >
           {feedback.text}
@@ -525,7 +640,7 @@ export function AdminTenantsView({
       {showAddCustomer && (
         <form
           onSubmit={handleSaveCustomer}
-          className="bg-surface border border-border-hairline rounded-lg p-5 space-y-4"
+          className="bg-surface border border-border-hairline rounded-xl p-5 space-y-4"
         >
           <h2 className="text-sm font-semibold text-ink-primary">Register Customer Account</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -603,7 +718,7 @@ export function AdminTenantsView({
       )}
 
       {/* Customer Directory */}
-      <section className="bg-surface border border-border-hairline rounded-lg overflow-hidden">
+      <section className="bg-surface border border-border-hairline rounded-xl overflow-hidden">
         <div className="p-4 border-b border-border-hairline flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-ink-muted" />
@@ -686,35 +801,54 @@ export function AdminTenantsView({
         </div>
       </section>
 
-      {/* ClearStar System Lock Summary */}
+      {/* Isolated 3-MCP Connection Cards (Aurora, ScreenMeNow, WebCCF) */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {(diagnostics?.systems ?? []).map((sys) => (
           <div
             key={sys.id}
-            className="bg-surface border border-border-hairline rounded-lg p-5 flex flex-col justify-between gap-3"
+            className="bg-surface border border-border-hairline rounded-xl p-5 flex flex-col justify-between gap-3"
           >
             <div>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-ink-primary">{sys.label}</h2>
                 <SystemModeLabel status={sys} />
               </div>
-              <p className="text-xs font-mono text-ink-muted mt-1.5">
+              <p className="text-xs font-mono text-ink-muted mt-1.5 truncate">
                 {sys.baseUrlHost} · {sys.readOnly ? 'Read-only' : 'Invite / Checkout'}
               </p>
             </div>
-            <div className="pt-3 border-t border-border-hairline text-xs">
+            <div className="pt-3 border-t border-border-hairline space-y-2.5 text-xs">
               {sys.configured ? (
                 <p className="text-status-ok inline-flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   {sys.transport === 'azure_gateway'
                     ? 'Routed via Azure MCP Gateway'
-                    : 'Direct server secrets present'}
+                    : 'Direct AI Studio Secrets present'}
                 </p>
               ) : (
-                <p className="font-mono text-ink-secondary leading-relaxed">
+                <p className="font-mono text-[11px] text-ink-secondary leading-relaxed">
                   Missing: {sys.missingEnvVars.join(', ')}
                 </p>
               )}
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <a
+                  href={`/api/mcp/manifests/${sys.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-muted hover:text-accent"
+                >
+                  {sys.id}.mcp.json
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  type="button"
+                  disabled={testingSystem !== null}
+                  onClick={() => void handleTestSystemConnection(sys.id)}
+                  className="text-xs font-medium text-accent hover:text-accent-hover disabled:opacity-50"
+                >
+                  {testingSystem === sys.id ? 'Testing…' : 'Test connection'}
+                </button>
+              </div>
             </div>
           </div>
         ))}

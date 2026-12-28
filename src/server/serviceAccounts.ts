@@ -14,6 +14,7 @@ export type ServiceAccountScopeType = 'platform' | 'distributor' | 'customer' | 
 export const ALLOWED_AURORA_TOOLS = [
   'aurora_list_customers',
   'aurora_list_services',
+  'aurora_get_service_detail',
   'aurora_list_profiles',
   'aurora_get_profile_detail',
   'aurora_order_status',

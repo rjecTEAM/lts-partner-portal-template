@@ -52,6 +52,19 @@ export type PayoutStatus =
   | 'transferred'
   | 'held';
 
+/**
+ * Official ClearStar GetProfileDetail PassFailStatus mapping:
+ * 0 = No Score, 1 = Eligible, 2 = Decisional, 3 = Not Eligible.
+ */
+export type PassFailScore = 'no_score' | 'eligible' | 'decisional' | 'not_eligible';
+
+export const ALLOWED_PASS_FAIL_SCORES = [
+  'no_score',
+  'eligible',
+  'decisional',
+  'not_eligible',
+] as const;
+
 export const ALLOWED_MCPS = ['screenmenow', 'aurora', 'webccf'] as const;
 
 export const ALLOWED_ROLES = [
@@ -183,6 +196,7 @@ export interface OrderPointer {
   laneId: ServiceLaneId;
   provider: OrderProvider;
   status: OrderStatus;
+  passFailScore?: PassFailScore;
   stage: string;
   registrationId: string;
   dryRun: boolean;
@@ -297,6 +311,8 @@ export interface DiagnosticsSnapshot {
   sharedBoidConfigured: boolean;
   externalMcpTokenConfigured: boolean;
   serviceAccountsConfiguredCount: number;
+  clearStarNotifyTokenConfigured: boolean;
+  notificationWebhookPath: string;
   tenantMode: TenantMode;
   lockedCustomerId: string;
   distributorId: string;
@@ -347,7 +363,33 @@ export interface SanitizedAuroraServicePackage {
   serviceId: string;
   displayName: string;
   laneId: ServiceLaneId;
+  /** Official ClearStar GetServices bIsPackage flag (true = Package, false = Individual Service) */
+  isPackage: boolean;
+  /** Official ClearStar GetServices sType flag ('N/L' = requires AddOrderToProfile, 'S' = auto-ordered) */
+  serviceType: 'N/L' | 'S' | '';
+  /** Included child service IDs (PkgSvc nodes) when isPackage=true */
+  includedServices: string[];
   active: boolean;
+}
+
+/**
+ * Official ClearStar GetServiceDetail field metadata (non-PII configuration schema).
+ */
+export interface SanitizedServiceFieldDefinition {
+  fieldId: string;
+  columnName: string;
+  label: string;
+  required: boolean;
+  dropdownOptions: string[];
+  mappingMode: 'location_or_xml' | 'order_fields_xml_only';
+}
+
+export interface SanitizedAuroraServiceDetail {
+  customerId: string;
+  serviceId: string;
+  fields: SanitizedServiceFieldDefinition[];
+  recommendedMapping: 'sOrderFieldsXML';
+  updatedAt: string;
 }
 
 export interface SanitizedAuroraProfileSummary {
@@ -356,6 +398,7 @@ export interface SanitizedAuroraProfileSummary {
   distributorId: string;
   serviceId: string;
   status: OrderStatus;
+  passFailScore?: PassFailScore;
   stage: string;
   dryRun: boolean;
   updatedAt: string;
@@ -374,6 +417,8 @@ export interface SanitizedOrderStatus {
   serviceId: string;
   provider: OrderProvider;
   status: OrderStatus;
+  /** Official ClearStar PassFailStatus (0=no_score, 1=eligible, 2=decisional, 3=not_eligible) */
+  passFailScore: PassFailScore;
   stage: string;
   milestones?: SanitizedAuroraMilestone[];
   dryRun: boolean;
@@ -398,6 +443,20 @@ export interface BillingPortalSessionResponse {
   portalUrl: string;
   source: 'azure_gateway' | 'static_portal_link';
   expiresAt?: string;
+}
+
+export function formatPassFailScore(score?: PassFailScore): string {
+  switch (score) {
+    case 'eligible':
+      return 'Eligible';
+    case 'decisional':
+      return 'Decisional';
+    case 'not_eligible':
+      return 'Not Eligible';
+    case 'no_score':
+    default:
+      return 'No Score';
+  }
 }
 
 export function formatBillingMode(mode: BillingMode): string {
@@ -431,7 +490,7 @@ export function formatOrderStatus(status: OrderStatus): string {
     case 'invite_sent':
       return 'Invite Sent';
     case 'dry_run_queued':
-      return 'Dry Run Queued';
+      return 'Test Preview';
     case 'pending_collection':
       return 'Pending Collection';
     case 'in_progress':
@@ -450,13 +509,13 @@ export function formatOrderStatus(status: OrderStatus): string {
 export function formatReconciliationStatus(status: ReconciliationStatus): string {
   switch (status) {
     case 'dry_run':
-      return 'Dry Run';
+      return 'Test Preview';
     case 'pending_charge':
       return 'Pending Charge';
     case 'invoiced_net30':
       return 'Invoiced (Net 30)';
     case 'settled_aurora':
-      return 'Settled in Aurora';
+      return 'Paid';
     case 'payout_queued':
       return 'Payout Queued';
     case 'paid_out':
@@ -469,7 +528,7 @@ export function formatReconciliationStatus(status: ReconciliationStatus): string
 export function formatPayoutStatus(status: PayoutStatus): string {
   switch (status) {
     case 'dry_run':
-      return 'Dry Run';
+      return 'Test Preview';
     case 'pending_settlement':
       return 'Awaiting Stripe Settlement';
     case 'queued':

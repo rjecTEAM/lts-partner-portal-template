@@ -7,6 +7,7 @@ import {
   type McpId,
   type SanitizedAuroraCustomer,
   type SanitizedAuroraProfileSummary,
+  type SanitizedAuroraServiceDetail,
   type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
   type SanitizedInviteResult,
@@ -21,6 +22,7 @@ import {
 } from '../mcp/screenmenow.ts';
 import {
   getDirectAuroraOrderStatus,
+  getDirectAuroraServiceDetail,
   listDirectAuroraCustomers,
   listDirectAuroraProfiles,
   listDirectAuroraServices,
@@ -28,11 +30,13 @@ import {
   type AuroraListProfilesInput,
   type AuroraListServicesInput,
   type AuroraLookupInput,
+  type AuroraServiceDetailInput,
 } from '../mcp/aurora.ts';
 import { lookupDirectWebCcfBarcode, type WebCcfBarcodeInput } from '../mcp/webccf.ts';
 import {
   sanitizeAuroraCustomer,
   sanitizeAuroraProfileSummary,
+  sanitizeAuroraServiceFieldDefinition,
   sanitizeAuroraServicePackage,
   sanitizeBarcodeResponse,
   sanitizeBillingStatementRow,
@@ -193,6 +197,8 @@ export async function dispatchScreenMeNowInvite(
         distributorId: input.distributorId ?? '',
         serviceId: input.serviceId,
         laneId: input.laneId,
+        firstName: input.firstName,
+        lastName: input.lastName,
         candidateEmail: input.candidateEmail,
         candidateLabel: input.candidateLabel,
       },
@@ -272,6 +278,37 @@ export async function dispatchAuroraListServices(
   return listDirectAuroraServices(input);
 }
 
+export async function dispatchAuroraServiceDetail(
+  input: AuroraServiceDetailInput
+): Promise<SanitizedAuroraServiceDetail> {
+  if (isAzureGatewayConfigured()) {
+    const raw = await callAzureGateway<{ fields?: Array<Record<string, unknown>> }>({
+      path: '/v1/aurora/service-detail',
+      system: 'aurora',
+      customerId: input.customerId,
+      distributorId: input.distributorId ?? '',
+      body: {
+        customerId: input.customerId,
+        serviceId: input.serviceId,
+        distributorId: input.distributorId ?? '',
+      },
+    });
+    const fields = Array.isArray(raw.fields)
+      ? raw.fields
+          .map((f) => sanitizeAuroraServiceFieldDefinition(f))
+          .filter((f): f is NonNullable<typeof f> => f !== null)
+      : [];
+    return {
+      customerId: input.customerId,
+      serviceId: input.serviceId,
+      fields,
+      recommendedMapping: 'sOrderFieldsXML',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return getDirectAuroraServiceDetail(input);
+}
+
 export async function dispatchAuroraListProfiles(
   input: AuroraListProfilesInput
 ): Promise<SanitizedAuroraProfileSummary[]> {
@@ -322,7 +359,8 @@ export async function dispatchAuroraOrderStatus(
       distributorId: input.distributorId ?? '',
       serviceId: raw.serviceId,
       status: raw.status,
-      stage: raw.stage || 'Retrieved via Azure MCP Gateway (PII stripped)',
+      passFailStatus: raw.passFailScore ?? raw.passFailStatus ?? raw.PassFailStatus,
+      stage: raw.stage || 'Verified via Azure MCP Gateway',
       milestones: raw.milestones,
       dryRun: Boolean(raw.dryRun),
     });

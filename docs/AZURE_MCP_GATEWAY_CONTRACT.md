@@ -52,7 +52,7 @@ Builds a validated ScreenMeNow checkout URL scoped to `(customerId, distributorI
 ---
 
 ### `POST /v1/screenmenow/invite`
-Submits a ScreenMeNow `SendRequest` SOAP call using master credentials from Azure Key Vault and returns a strictly non-PII response.
+Submits ClearStar's official ScreenMeNow `SendRequestEmailWithNotification2` SOAP call using master credentials from Azure Key Vault and returns a strictly non-PII response.
 
 **Request:**
 ```json
@@ -61,6 +61,8 @@ Submits a ScreenMeNow `SendRequest` SOAP call using master credentials from Azur
   "distributorId": "DIST_ACME01",
   "serviceId": "PANEL5",
   "laneId": "workplace",
+  "firstName": "Jordan",
+  "lastName": "Taylor",
   "candidateEmail": "applicant@example.com",
   "candidateLabel": "Region 4 onboarding"
 }
@@ -112,8 +114,8 @@ Lists non-PII ClearStar customer accounts scoped to the caller's BOID and `distr
 
 ---
 
-### `POST /v1/aurora/services` *(Level 2a — Customer → Active Service Packages)*
-Returns configured ClearStar `serviceId` packages for a customer to auto-fill ScreenMeNow.
+### `POST /v1/aurora/services` *(Level 2a — ClearStar `GetServices`)*
+Calls `CSGWService/service.asmx` → `GetServices` and returns configured ClearStar `sServiceNo` packages/services (`bIsPackage`, `sType`, `PkgSvc`) to auto-fill ScreenMeNow.
 
 **Request:**
 ```json
@@ -132,7 +134,43 @@ Returns configured ClearStar `serviceId` packages for a customer to auto-fill Sc
       "serviceId": "PANEL5",
       "displayName": "5-Panel Workplace Urine Screen",
       "laneId": "workplace",
+      "isPackage": true,
+      "serviceType": "S",
+      "includedServices": [],
       "active": true
+    }
+  ]
+}
+```
+
+---
+
+### `POST /v1/aurora/service-detail` *(Level 2a Schema — ClearStar `GetServiceDetail`)*
+Calls `CSGWService/service.asmx` → `GetServiceDetail` for `sType = N/L` services to return `iFieldID`, `sColumnName`, `bRequired`, and parsed `DD:` dropdown choices.
+
+**Request:**
+```json
+{
+  "customerId": "SLLT_10001",
+  "serviceId": "EMP_VERIFY",
+  "distributorId": "DIST_ACME01"
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "customerId": "SLLT_10001",
+  "serviceId": "EMP_VERIFY",
+  "recommendedMapping": "sOrderFieldsXML",
+  "fields": [
+    {
+      "fieldId": "235884",
+      "columnName": "",
+      "label": "Employment Type",
+      "required": true,
+      "dropdownOptions": ["Current Employer", "Former Employer", "Unemployed", "Student", "Other"],
+      "mappingMode": "order_fields_xml_only"
     }
   ]
 }
@@ -163,7 +201,8 @@ Lists non-PII 16-digit Profile # summary rows so users click to drill down witho
       "distributorId": "DIST_ACME01",
       "serviceId": "PANEL5",
       "status": "in_progress",
-      "stage": "Specimen received at lab (PII stripped)",
+      "passFailScore": "no_score",
+      "stage": "Specimen received at lab",
       "dryRun": false,
       "updatedAt": "2026-12-28T19:40:00Z"
     }
@@ -173,8 +212,8 @@ Lists non-PII 16-digit Profile # summary rows so users click to drill down witho
 
 ---
 
-### `POST /v1/aurora/status` *(Level 3 — Single 16-Digit Profile # Detail & Milestones)*
-Strictly read-only Aurora order status and milestone lookup. Never exposes donor PII or medical results.
+### `POST /v1/aurora/status` *(Level 3 — ClearStar `GetProfileDetail` + `PassFailStatus`)*
+Calls `csgwprofile/profile.asmx` → `GetProfileDetail` (read-only). Maps official `PassFailStatus` (`0=no_score`, `1=eligible`, `2=decisional`, `3=not_eligible`) and strips all donor PII and raw medical/lab results.
 
 **Request:**
 ```json
@@ -191,11 +230,12 @@ Strictly read-only Aurora order status and milestone lookup. Never exposes donor
 {
   "profileNumber": "1234567890123456",
   "serviceId": "PANEL5",
-  "status": "in_progress",
-  "stage": "Specimen received at lab (PII stripped)",
+  "status": "completed",
+  "passFailScore": "eligible",
+  "stage": "Verified via ClearStar GetProfileDetail",
   "milestones": [
     { "label": "Order Created", "status": "completed", "updatedAt": "2026-12-28T18:00:00Z" },
-    { "label": "Clinic Collection", "status": "in_progress", "updatedAt": "2026-12-28T19:40:00Z" }
+    { "label": "Clinic Collection", "status": "completed", "updatedAt": "2026-12-28T19:40:00Z" }
   ],
   "dryRun": false
 }
@@ -204,7 +244,7 @@ Strictly read-only Aurora order status and milestone lookup. Never exposes donor
 ---
 
 ### `POST /v1/webccf/barcode`
-Fetches the WebCCF / ClearMD `RegistrationID` clinic barcode only.
+Fetches the WebCCF / Medical Review Office (`https://www.medicalreviewoffice.com`) `RegistrationID` clinic barcode only.
 
 **Request:**
 ```json

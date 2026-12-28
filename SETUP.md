@@ -1,4 +1,4 @@
-# Google AI Studio Import & Instance Setup Guide
+# Google AI Studio Import & Direct ClearStar Setup Guide
 
 Use this checklist every time you import or remix **`rjecTEAM/lts-partner-portal-template`** in Google AI Studio for a new **Customer Billing App** or **White-Label Screening Partner**.
 
@@ -12,43 +12,60 @@ Use this checklist every time you import or remix **`rjecTEAM/lts-partner-portal
 
 ---
 
-## Step 2: Configure Server Secrets (Settings → Secrets)
+## Step 2: Enter Secrets in Google AI Studio (`Settings → Secrets`)
 
-### Required for Every Instance
+### A. Instance Mode & White-Label Branding
 
-| Secret / Env Var | Customer Billing App Example | White-Label Partner App Example |
+| Secret / Env Var | Customer App Example | White-Label Partner Example |
 |---|---|---|
 | `TENANT_MODE` | `customer` | `partner` |
 | `LOCKED_CUSTOMER_ID` | `SLLT_10001` *(hard-pins instance)* | *(leave blank)* |
-| `DISTRIBUTOR_ID` | `DIST_DIRECT` *(or partner tag)* | `DIST_ACME01` |
-| `BRAND_NAME` | `Acme Corp Billing & Screening` | `Apex Screening Partners` |
+| `DISTRIBUTOR_ID` | `DIST_DIRECT` | `DIST_ACME01` |
+| `BRAND_NAME` | `Acme Corp Screening & Billing` | `Apex Screening Partners` |
 | `SUPPORT_PHONE` | `(866) 777-8667` | Partner support phone |
 | `BOOTSTRAP_ADMIN_EMAIL` | `your-admin@domain.com` | `your-admin@domain.com` |
 
-### Option A (Recommended): Hub-and-Spoke Azure MCP Gateway
+### B. Direct ClearStar Connections (Aurora + ScreenMeNow + WebCCF)
 
-Set **only** these two secrets so master ClearStar and Stripe secrets remain strictly inside Azure Key Vault:
+Leave `AZURE_MCP_GATEWAY_URL` blank to connect Google AI Studio **directly** to all three ClearStar services:
 
-| Secret | Value |
-|---|---|
-| `AZURE_MCP_GATEWAY_URL` | `https://your-gateway.azure-api.net` |
-| `AZURE_MCP_API_KEY` | Scoped per-instance API key issued by your Azure gateway |
-| `STRIPE_CONNECT_ACCOUNT_ID` | *(Partner mode only)* `acct_xxxxxxxx` for Stripe Connect Transfers |
+1. **Shared ClearStar Business Owner ID**
+   - `CS_BOID` — Your ClearStar Business Owner ID *(never commit to GitHub)*
 
-### Option B (Fastest Direct Testing in AI Studio): ClearStar Service Account OAuth + Static Stripe Portal Link
+2. **System 1 — ClearStar Aurora MCP** (`CSGWService/service.asmx` + `csgwprofile/profile.asmx`)
+   - `CS_GATEWAY_BASE_URL` — `https://testgateway.clearstar.net` *(sandbox)* or `https://gateway.clearstar.net` *(production)*
+   - **SOAP Gateway Credentials** *(for `GetServices`, `GetServiceDetail`, and `GetProfileDetail` + `PassFailStatus`)*:
+     - `CS_AURORA_USER` — ClearStar Gateway Login
+     - `CS_AURORA_PASS` — ClearStar Gateway Password
+   - **OAuth 2.0 Service Account** *(when "This is a service account" is enabled in ClearStar Aurora)*:
+     - `CS_AURORA_CLIENT_ID` — Aurora Service Account ClientID
+     - `CS_AURORA_CLIENT_SECRET` — Aurora Service Account Secret
+   - Verify immediately inside **Admin & Partners → Test Aurora**.
 
-If your Azure MCP Gateway is not deployed yet, leave `AZURE_MCP_GATEWAY_URL` blank and add these directly in **Google AI Studio → Settings → Secrets**:
+3. **System 2 — ClearStar ScreenMeNow MCP** (`SendRequestEmailWithNotification2`)
+   - `SMN_SERVICE_URL` — `https://testbgc.screenmenow.com/services/sendrequest.asmx` *(test)* or `https://www.screenmenow.com/services/sendrequest.asmx` *(production)*
+   - `SMN_USER` — ScreenMeNow Integration Login
+   - `SMN_PASS` — ScreenMeNow Integration Password
+   - `SMN_DRY_RUN` — Keep `true` for safe preview testing; set `false` when ready for live orders
+   - `CLEARSTAR_NOTIFY_TOKEN` — Any random 24+ character secret token protecting `/api/webhooks/clearstar/notify`
+   - Verify immediately inside **Admin & Partners → Test ScreenMeNow**.
 
-- **Aurora OAuth Service Account** *(check "This is a service account" in ClearStar Aurora)*:
-  - `CS_BOID` — Your ClearStar BOID
-  - `CS_GATEWAY_BASE_URL` — `https://testgateway.clearstar.net` (sandbox) or `https://gateway.clearstar.net` (production)
-  - `CS_AURORA_CLIENT_ID` — Service Account `ClientID`
-  - `CS_AURORA_CLIENT_SECRET` — Service Account `Secret`
-  - *(Optional)* `CS_AURORA_TOKEN_PATH` (default `/oauth/token`) or `CS_AURORA_TOKEN_AUTH_METHOD=basic` if ClearStar expects Basic-header token exchange.
-  - Once set, click **Admin & Partners → Test Aurora OAuth** to confirm the Bearer token handshake immediately with zero PII exposed.
-- **Stripe Customer Portal:** `STRIPE_CUSTOMER_PORTAL_URL` (`https://billing.stripe.com/p/login/...`)
-- **ScreenMeNow:** `SMN_USER`, `SMN_PASS`, `SMN_DRY_RUN=true`
-- **WebCCF:** `WEBCCF_CLIENT_ID`, `WEBCCF_CLIENT_SECRET`, `WEBCCF_SOAP_USER`, `WEBCCF_SOAP_PASS`
+4. **System 3 — WebCCF / Medical Review Office MCP** (`https://www.medicalreviewoffice.com`)
+   - `WEBCCF_BASE_URL` — `https://www.medicalreviewoffice.com`
+   - `WEBCCF_CLIENT_ID` — Medical Review Office OAuth ClientID
+   - `WEBCCF_CLIENT_SECRET` — Medical Review Office OAuth ClientSecret
+   - *(Optional)* `WEBCCF_SOAP_USER` + `WEBCCF_SOAP_PASS` only if your tenant also uses legacy SOAP `GetRegistrationBarcode`
+   - Verify immediately inside **Admin & Partners → Test WebCCF**.
+
+5. **Stripe Customer Portal**
+   - `STRIPE_CUSTOMER_PORTAL_URL` — Your Stripe Customer Portal magic-link URL (`https://billing.stripe.com/p/login/...`)
+
+### C. Optional Later Upgrade: Hub-and-Spoke Azure MCP Gateway
+
+When you are ready to centralize all ClearStar & Stripe master keys in Azure Key Vault, simply set:
+- `AZURE_MCP_GATEWAY_URL` (`https://your-gateway.azure-api.net`)
+- `AZURE_MCP_API_KEY` *(per-instance scoped key)*
+- `STRIPE_CONNECT_ACCOUNT_ID` *(partner payout account, e.g. `acct_xxxx`)*
 
 Any unconfigured system stays safely **Locked (`403`)**.
 
@@ -72,17 +89,3 @@ Because this public repository never hardcodes a personal email in `firestore.ru
 
 1. Open **Billing & Invoices → Rate Card & OneDrive Import**.
 2. Replace the placeholder retail/wholesale/split rows inline, or paste a JSON array using **Import / Export JSON** (see [`docs/BILLING_IMPORT_GUIDE.md`](./docs/BILLING_IMPORT_GUIDE.md)).
-
----
-
-## Copy-Paste Google AI Studio First-Run Prompt
-
-When cloning this template for a specific customer or white-label partner inside Google AI Studio, paste and customize:
-
-```text
-Configure this portal instance for [CUSTOMER OR PARTNER NAME]:
-1. Keep all non-PII check-valve guards (src/server/checkValve.ts), fail-closed 403 locks, and Firestore wholesale/commission isolation intact.
-2. Do not hardcode any ClearStar, Azure, or Stripe secrets in source files — keep them strictly in Settings -> Secrets.
-3. Verify the 7 screening lanes in src/config/serviceLanes.ts match our active ClearStar Service IDs and update brand copy/support hours in Settings -> Secrets (BRAND_NAME, BRAND_TAGLINE, SUPPORT_PHONE, TENANT_MODE, LOCKED_CUSTOMER_ID, DISTRIBUTOR_ID).
-4. Keep SMN_DRY_RUN=true until we confirm our Azure MCP Gateway or ClearStar live credentials are verified.
-```

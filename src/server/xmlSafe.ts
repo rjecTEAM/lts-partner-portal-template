@@ -8,8 +8,16 @@ const safeXmlParser = new XMLParser({
   processEntities: false,
 });
 
-export function parseSafeXml(xmlText: string): Record<string, unknown> {
-  if (!xmlText || xmlText.length > 512_000) {
+const safeXmlWithAttrsParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  parseTagValue: false,
+  trimValues: true,
+  processEntities: false,
+});
+
+export function parseSafeXml(xmlText: string, maxBytes = 512_000): Record<string, unknown> {
+  if (!xmlText || xmlText.length > maxBytes) {
     throw new FailClosedError({
       status: 502,
       code: 'UPSTREAM_ERROR',
@@ -17,6 +25,23 @@ export function parseSafeXml(xmlText: string): Record<string, unknown> {
     });
   }
   const parsed = safeXmlParser.parse(xmlText);
+  return typeof parsed === 'object' && parsed !== null
+    ? (parsed as Record<string, unknown>)
+    : {};
+}
+
+export function parseSafeXmlWithAttributes(
+  xmlText: string,
+  maxBytes = 2_000_000
+): Record<string, unknown> {
+  if (!xmlText || xmlText.length > maxBytes) {
+    throw new FailClosedError({
+      status: 502,
+      code: 'UPSTREAM_ERROR',
+      error: 'Upstream WSDL/XML payload was empty or exceeded safe size limit.',
+    });
+  }
+  const parsed = safeXmlWithAttrsParser.parse(xmlText);
   return typeof parsed === 'object' && parsed !== null
     ? (parsed as Record<string, unknown>)
     : {};

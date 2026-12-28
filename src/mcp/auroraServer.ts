@@ -1,11 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CUSTOMER_ID_REGEX, PROFILE_NUMBER_REGEX } from '../shared/types.ts';
+import { CUSTOMER_ID_REGEX, PROFILE_NUMBER_REGEX, SERVICE_ID_REGEX } from '../shared/types.ts';
 import {
   dispatchAuroraListCustomers,
   dispatchAuroraListProfiles,
   dispatchAuroraListServices,
   dispatchAuroraOrderStatus,
+  dispatchAuroraServiceDetail,
 } from '../server/gatewayClient.ts';
 
 export interface ScopedAuroraMcpContext {
@@ -16,13 +17,13 @@ export interface ScopedAuroraMcpContext {
 
 /**
  * Standalone @modelcontextprotocol/sdk Server for ClearStar Aurora (Read-Only).
- * Registers the 4 progressive drill-down tools from mcp/aurora.mcp.json scoped
+ * Registers the progressive drill-down tools from mcp/aurora.mcp.json scoped
  * strictly to the authenticated human user or Service Account context.
  */
 export function createAuroraMcpServer(scope: ScopedAuroraMcpContext): McpServer {
   const server = new McpServer({
     name: 'clearstar-aurora-mcp',
-    version: '1.0.0',
+    version: '1.1.0',
   });
 
   const resolveCustomer = (requested?: string): string => {
@@ -64,7 +65,7 @@ export function createAuroraMcpServer(scope: ScopedAuroraMcpContext): McpServer 
 
   server.tool(
     'aurora_list_services',
-    'Level 2a Drill-Down: Lists active ClearStar serviceId packages for one customerId to auto-fill ScreenMeNow.',
+    'Level 2a Drill-Down (ClearStar GetServices): Lists active sServiceNo packages/services (bIsPackage, sType, PkgSvc) for one customerId to auto-fill ScreenMeNow.',
     {
       customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
     },
@@ -76,6 +77,26 @@ export function createAuroraMcpServer(scope: ScopedAuroraMcpContext): McpServer 
       });
       return {
         content: [{ type: 'text', text: JSON.stringify({ customerId: targetCustomer, services }, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
+    'aurora_get_service_detail',
+    'Level 2a Schema (ClearStar GetServiceDetail): Retrieves iFieldID, sColumnName, bRequired, and DD: dropdown options for an N/L service.',
+    {
+      customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
+      serviceId: z.string().regex(SERVICE_ID_REGEX),
+    },
+    async ({ customerId, serviceId }) => {
+      const targetCustomer = resolveCustomer(customerId);
+      const detail = await dispatchAuroraServiceDetail({
+        customerId: targetCustomer,
+        serviceId,
+        distributorId: scope.distributorId ?? '',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(detail, null, 2) }],
       };
     }
   );
@@ -104,7 +125,7 @@ export function createAuroraMcpServer(scope: ScopedAuroraMcpContext): McpServer 
 
   server.tool(
     'aurora_get_profile_detail',
-    'Level 3 Drill-Down: Fetches non-PII status, stage, and milestones for one 16-digit Profile #.',
+    'Level 3 Drill-Down (ClearStar GetProfileDetail): Fetches non-PII status, official PassFailStatus (0/1/2/3), stage, and milestones for one 16-digit Profile #.',
     {
       customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
       profileNumber: z.string().regex(PROFILE_NUMBER_REGEX),

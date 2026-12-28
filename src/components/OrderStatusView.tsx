@@ -34,13 +34,20 @@ import {
   type FailClosedPayload,
   type OrderPointer,
   type OrderStatus,
+  type PassFailScore,
   type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
   type SanitizedOrderStatus,
   type ServiceLaneId,
 } from '../shared/types';
 import { getServiceLane } from '../config/serviceLanes';
-import { LockStatePanel, OrderStatusLabel, SystemModeLabel } from './StatusPrimitives';
+import {
+  LockStatePanel,
+  OrderStatusLabel,
+  PassFailScoreBadge,
+  SystemModeLabel,
+} from './StatusPrimitives';
+import { ProfileDetailDrawer } from './ProfileDetailDrawer';
 
 type ProfileScopeTab = 'active' | 'archived' | 'completed' | 'dry_run' | 'all';
 
@@ -78,6 +85,9 @@ export function OrderStatusView({
   const webccfStatus = diagnostics?.systems.find((s) => s.id === 'webccf');
 
   const [profileNumber, setProfileNumber] = useState('');
+  const [drawerProfileNumber, setDrawerProfileNumber] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
   const [lookupBusy, setLookupBusy] = useState<'aurora' | 'webccf' | 'hydrate_list' | null>(null);
   const [lookupError, setLookupError] = useState<FailClosedPayload | null>(null);
   const [auroraResult, setAuroraResult] = useState<SanitizedOrderStatus | null>(null);
@@ -98,6 +108,8 @@ export function OrderStatusView({
     setDrillNotice('');
     setLookupError(null);
     setProfileNumber('');
+    setDrawerProfileNumber('');
+    setDrawerOpen(false);
     setSearchQuery('');
   }, [activeCustomerId]);
 
@@ -128,6 +140,10 @@ export function OrderStatusView({
           laneId: (data.laneId ?? 'workplace') as ServiceLaneId,
           provider: (data.provider ?? 'screenmenow') as OrderPointer['provider'],
           status: (data.status ?? 'in_progress') as OrderStatus,
+          passFailScore:
+            typeof data.passFailScore === 'string'
+              ? (data.passFailScore as PassFailScore)
+              : undefined,
           stage: String(data.stage ?? ''),
           registrationId: String(data.registrationId ?? ''),
           dryRun: Boolean(data.dryRun),
@@ -137,7 +153,7 @@ export function OrderStatusView({
       });
       setPointers(rows);
     } catch (err) {
-      setPointersError('Could not load order pointers for this customer.');
+      setPointersError('Could not load order records for this account.');
       handleFirestoreError(err, OperationType.LIST, colPath);
     } finally {
       setLoadingPointers(false);
@@ -163,7 +179,7 @@ export function OrderStatusView({
       return {
         status: 400,
         code: 'VALIDATION_FAILED',
-        error: 'Enter the exact 16-digit ScreenMeNow Profile #.',
+        error: 'Enter the exact 16-digit Order / Profile #.',
       };
     }
     return null;
@@ -180,6 +196,7 @@ export function OrderStatusView({
     serviceId: string;
     provider: 'aurora' | 'webccf';
     status: OrderStatus;
+    passFailScore?: PassFailScore;
     stage: string;
     registrationId: string;
     dryRun: boolean;
@@ -192,6 +209,7 @@ export function OrderStatusView({
         await updateDoc(ref, {
           profileNumber: payload.profileNumber,
           status: payload.status,
+          ...(payload.passFailScore ? { passFailScore: payload.passFailScore } : {}),
           stage: payload.stage.slice(0, 80),
           registrationId: payload.registrationId.slice(0, 64),
           updatedAt: serverTimestamp(),
@@ -206,6 +224,7 @@ export function OrderStatusView({
           laneId: 'workplace',
           provider: payload.provider,
           status: payload.status,
+          ...(payload.passFailScore ? { passFailScore: payload.passFailScore } : {}),
           stage: payload.stage.slice(0, 80),
           registrationId: payload.registrationId.slice(0, 64),
           dryRun: payload.dryRun,
@@ -218,7 +237,7 @@ export function OrderStatusView({
     }
   };
 
-  // Level 2 Progressive Drill-Down: Pull active/archived Profile #s + active Services from Aurora MCP
+  // Level 2 Progressive Drill-Down: Pull active Services (GetServices) & Profile #s
   const handleHydrateFromAurora = async () => {
     setLookupError(null);
     setDrillNotice('');
@@ -236,25 +255,26 @@ export function OrderStatusView({
 
     setLookupBusy('hydrate_list');
     try {
-      const [profilesResp, servicesResp] = await Promise.all([
+      const [servicesResp, profilesResp] = await Promise.all([
+        fetchAuroraServices({ customerId: activeCustomerId }),
         fetchAuroraProfiles({
           customerId: activeCustomerId,
           scope: requestScope,
           limit: 50,
         }),
-        fetchAuroraServices({ customerId: activeCustomerId }),
       ]);
-
-      if (!profilesResp.ok) {
-        setLookupError(profilesResp.error);
-        return;
-      }
 
       if (servicesResp.ok) {
         setAuroraServices(servicesResp.data.services);
       }
 
-      for (const row of profilesResp.data.profiles) {
+      if (!profilesResp.ok && !servicesResp.ok) {
+        setLookupError(servicesResp.error);
+        return;
+      }
+
+      const loadedProfiles = profilesResp.ok ? profilesResp.data.profiles : [];
+      for (const row of loadedProfiles) {
         await upsertPointerSafe({
           docId: `AURORA_${row.profileNumber}`,
           customerId: row.customerId,
@@ -264,27 +284,36 @@ export function OrderStatusView({
           serviceId: row.serviceId,
           provider: 'aurora',
           status: row.status,
+          passFailScore: row.passFailScore,
           stage: row.stage,
           registrationId: '',
           dryRun: row.dryRun,
         });
       }
 
-      setDrillNotice(
-        `Hydrated ${profilesResp.data.profiles.length} Aurora profile(s)` +
-          (servicesResp.ok ? ` and ${servicesResp.data.services.length} active service package(s).` : '.')
-      );
+      const parts: string[] = [];
+      if (servicesResp.ok) {
+        parts.push(`${servicesResp.data.services.length} ClearStar package(s) via GetServices`);
+      }
+      if (profilesResp.ok) {
+        parts.push(`${loadedProfiles.length} profile row(s)`);
+      }
+      setDrillNotice(`Synced ${parts.join(' and ')}.`);
       await loadOrderPointers();
     } finally {
       setLookupBusy(null);
     }
   };
 
-  const runAuroraDetailLookup = async (targetProfile: string) => {
+  const runAuroraDetailLookup = async (targetProfile: string, openDrawer = true) => {
     setLookupError(null);
     setAuroraResult(null);
-    setBarcodeResult(null);
+    if (targetProfile !== drawerProfileNumber) {
+      setBarcodeResult(null);
+    }
     setProfileNumber(targetProfile);
+    setDrawerProfileNumber(targetProfile);
+    if (openDrawer) setDrawerOpen(true);
 
     setLookupBusy('aurora');
     try {
@@ -308,6 +337,7 @@ export function OrderStatusView({
         serviceId: result.data.serviceId || 'standard',
         provider: 'aurora',
         status: result.data.status,
+        passFailScore: result.data.passFailScore,
         stage: result.data.stage,
         registrationId: '',
         dryRun: result.data.dryRun,
@@ -325,13 +355,15 @@ export function OrderStatusView({
       setLookupError(validation);
       return;
     }
-    await runAuroraDetailLookup(profileNumber.replace(/\D/g, ''));
+    await runAuroraDetailLookup(profileNumber.replace(/\D/g, ''), true);
   };
 
-  const runWebCcfLookup = async (targetProfile: string) => {
+  const runWebCcfLookup = async (targetProfile: string, openDrawer = true) => {
     setLookupError(null);
     setBarcodeResult(null);
     setProfileNumber(targetProfile);
+    setDrawerProfileNumber(targetProfile);
+    if (openDrawer) setDrawerOpen(true);
 
     setLookupBusy('webccf');
     try {
@@ -370,7 +402,7 @@ export function OrderStatusView({
       setLookupError(validation);
       return;
     }
-    await runWebCcfLookup(profileNumber.replace(/\D/g, ''));
+    await runWebCcfLookup(profileNumber.replace(/\D/g, ''), true);
   };
 
   const filteredPointers = useMemo(() => {
@@ -399,52 +431,85 @@ export function OrderStatusView({
     });
   }, [pointers, searchQuery, scopeTab]);
 
+  const visibleScopeTabs: Array<readonly [ProfileScopeTab, string]> = isPartnerAdmin
+    ? [
+        ['active', 'Active'],
+        ['completed', 'Completed'],
+        ['archived', 'Archived'],
+        ['dry_run', 'Test Preview'],
+        ['all', 'All'],
+      ]
+    : [
+        ['active', 'In Progress'],
+        ['completed', 'Completed'],
+        ['archived', 'Archived'],
+        ['all', 'All Orders'],
+      ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-border-hairline">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-ink-primary">
-            Status, Archives &amp; WebCCF Barcodes
+            {isPartnerAdmin ? 'Profiles, Eligibility & WebCCF Barcodes' : 'Results & Clinic Barcodes'}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary mt-1.5">
             <span className="font-mono tabular-nums text-ink-primary">
               {activeCustomer
                 ? `${activeCustomer.name} (${activeCustomer.customerId})`
-                : activeCustomerId || 'No customer selected'}
+                : activeCustomerId || 'No account selected'}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>Aurora:</span>
-            <SystemModeLabel status={auroraStatus} />
-            <span aria-hidden="true">·</span>
-            <span>WebCCF:</span>
-            <SystemModeLabel status={webccfStatus} />
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
-              PII Check Valve Active
-            </span>
+            {isPartnerAdmin ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Aurora:</span>
+                <SystemModeLabel status={auroraStatus} />
+                <span aria-hidden="true">·</span>
+                <span>WebCCF:</span>
+                <SystemModeLabel status={webccfStatus} />
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
+                  Check Valve Active
+                </span>
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-ink-muted" />
+                  Confidential reports remain in ClearStar
+                </span>
+              </>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={lookupBusy !== null}
-            onClick={() => void handleHydrateFromAurora()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            <DownloadCloud className="w-3.5 h-3.5" />
-            {lookupBusy === 'hydrate_list'
-              ? 'Pulling from Aurora…'
-              : 'Pull Aurora Profiles & Services'}
-          </button>
+          {isPartnerAdmin && (
+            <button
+              type="button"
+              disabled={lookupBusy !== null}
+              onClick={() => void handleHydrateFromAurora()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <DownloadCloud className="w-3.5 h-3.5" />
+              {lookupBusy === 'hydrate_list'
+                ? 'Pulling ClearStar…'
+                : 'Pull Aurora Services & Profiles'}
+            </button>
+          )}
           <a
-            href={instanceConfig.auroraB2bPortalUrl}
+            href={
+              isPartnerAdmin
+                ? instanceConfig.auroraB2bPortalUrl
+                : instanceConfig.applicantPortalUrl
+            }
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            Open Aurora B2B
+            {isPartnerAdmin ? 'Open Aurora B2B' : 'Open ClearStar Reports'}
           </a>
           <button
             type="button"
@@ -457,47 +522,53 @@ export function OrderStatusView({
         </div>
       </div>
 
-      {/* Progressive Drill-Down Breadcrumb & Hydrated Services */}
-      <div className="bg-surface border border-border-hairline rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5 text-ink-secondary">
-          <span className="font-semibold text-ink-primary">Progressive Drill-Down:</span>
-          <span className="font-mono text-accent">
-            1. {activeCustomerId || 'Select Customer'}
-          </span>
-          <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
-          <span>2. Pull Aurora Profiles</span>
-          <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
-          <span>3. Click any 16-digit Profile # &rarr; Aurora Detail + WebCCF Barcode</span>
+      {/* Admin Progressive Drill-Down Breadcrumb */}
+      {isPartnerAdmin && (
+        <div className="bg-surface border border-border-hairline rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-ink-secondary">
+            <span className="font-semibold text-ink-primary">Progressive Chain:</span>
+            <span className="font-mono text-accent">
+              1. {activeCustomerId || 'Select Customer'}
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+            <span>2. GetServices / Profiles</span>
+            <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+            <span>3. Click any 16-digit Profile # &rarr; Detail Drawer + WebCCF Barcode</span>
+          </div>
+          {drillNotice && <span className="text-status-ok font-medium">{drillNotice}</span>}
         </div>
-        {drillNotice && <span className="text-status-ok font-medium">{drillNotice}</span>}
-      </div>
+      )}
 
-      {auroraServices.length > 0 && (
-        <div className="bg-accent-soft border border-border-hairline rounded-lg px-4 py-3 flex flex-wrap items-center gap-2 text-xs">
+      {isPartnerAdmin && auroraServices.length > 0 && (
+        <div className="bg-accent-soft/70 border border-border-hairline rounded-xl px-4 py-3 flex flex-wrap items-center gap-2 text-xs">
           <span className="font-semibold text-ink-primary">
-            Aurora Active Service Packages ({auroraServices.length}):
+            Aurora GetServices ({auroraServices.length}):
           </span>
           {auroraServices.map((svc) => (
             <span
               key={svc.serviceId}
-              className="px-2 py-0.5 font-mono text-[11px] bg-surface border border-border-hairline rounded text-ink-primary"
+              className="px-2.5 py-1 font-mono text-[11px] bg-surface border border-border-hairline rounded-md text-ink-primary"
             >
               {svc.serviceId}
+              <span className="text-ink-muted ml-1.5">
+                {svc.isPackage ? 'Pkg' : 'Svc'}
+                {svc.serviceType ? `/${svc.serviceType}` : ''}
+              </span>
             </span>
           ))}
         </div>
       )}
 
-      {/* Live Fail-Closed Lookup Bar */}
-      <section className="bg-surface border border-border-hairline rounded-lg p-6">
+      {/* Quick 16-Digit Order / Barcode Lookup */}
+      <section className="bg-surface border border-border-hairline rounded-xl p-6">
         <h2 className="text-base font-semibold text-ink-primary">
-          Level 3 Profile Detail for{' '}
-          <span className="font-mono text-sm">{activeCustomerId || 'Selected Customer'}</span>
+          {isPartnerAdmin
+            ? `Direct Profile & Clinic Barcode Lookup (${activeCustomerId || 'Select Customer'})`
+            : 'Check an Order Status or Clinic Barcode'}
         </h2>
         <p className="text-sm text-ink-secondary mt-1 leading-relaxed">
-          Click any 16-digit Profile # row below or enter one manually to fetch sanitized Aurora
-          milestones and hand off directly to WebCCF for the RegistrationID clinic barcode. All
-          SSN, DOB, donor addresses, and raw lab/MRO results are stripped on the server.
+          Click any 16-digit order row below or enter one directly to open its live status,
+          eligibility badge, and clinic barcode pass.
         </p>
 
         <form
@@ -509,7 +580,7 @@ export function OrderStatusView({
               htmlFor="lookup-profile-number"
               className="block text-xs font-medium text-ink-secondary mb-1.5"
             >
-              16-digit ScreenMeNow Profile #
+              16-digit Order / Profile #
             </label>
             <input
               id="lookup-profile-number"
@@ -532,11 +603,7 @@ export function OrderStatusView({
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               <Search className="w-4 h-4" />
-              {lookupBusy === 'aurora'
-                ? 'Hydrating…'
-                : scopeTab === 'archived'
-                  ? 'Fetch Archived Profile'
-                  : 'Fetch Aurora Detail'}
+              {lookupBusy === 'aurora' ? 'Checking…' : 'Check Live Status'}
             </button>
             <button
               type="button"
@@ -545,126 +612,35 @@ export function OrderStatusView({
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               <Barcode className="w-4 h-4" />
-              {lookupBusy === 'webccf' ? 'Checking WebCCF…' : 'Lookup WebCCF Barcode'}
+              {lookupBusy === 'webccf' ? 'Loading…' : 'Get Clinic Barcode'}
             </button>
           </div>
         </form>
 
-        {lookupError && (
+        {lookupError && !drawerOpen && (
           <div className="mt-5">
-            <LockStatePanel error={lookupError} onDismiss={() => setLookupError(null)} />
-          </div>
-        )}
-
-        {auroraResult && (
-          <div className="mt-5 pt-4 border-t border-border-hairline space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-sm">
-              <div>
-                <p className="text-xs text-ink-muted">Profile #</p>
-                <p className="font-mono text-ink-primary tabular-nums mt-0.5">
-                  {auroraResult.profileNumber}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-muted">Status</p>
-                <div className="mt-1">
-                  <OrderStatusLabel status={auroraResult.status} />
-                </div>
-              </div>
-              <div>
-                <p className="text-xs text-ink-muted">Stage</p>
-                <p className="text-ink-primary mt-0.5">{auroraResult.stage}</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-muted">WebCCF Handoff</p>
-                <button
-                  type="button"
-                  disabled={lookupBusy !== null}
-                  onClick={() => void runWebCcfLookup(auroraResult.profileNumber)}
-                  className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover"
-                >
-                  <Barcode className="w-3.5 h-3.5" />
-                  Fetch Barcode for #{auroraResult.profileNumber.slice(-4)}
-                </button>
-              </div>
-            </div>
-
-            {auroraResult.milestones && auroraResult.milestones.length > 0 && (
-              <div className="pt-3 border-t border-border-hairline/70">
-                <p className="text-xs font-medium text-ink-secondary mb-2">
-                  Sanitized Aurora Milestones (PII Stripped)
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {auroraResult.milestones.map((m, idx) => (
-                    <div
-                      key={`${m.label}-${idx}`}
-                      className="px-3 py-2 rounded border border-border-hairline bg-surface-muted/50 text-xs"
-                    >
-                      <p className="font-medium text-ink-primary">{m.label}</p>
-                      <div className="mt-1 flex items-center justify-between gap-2">
-                        <OrderStatusLabel status={m.status} />
-                        <span className="font-mono text-[11px] text-ink-muted">
-                          {formatTimestamp(m.updatedAt)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {barcodeResult && (
-          <div className="mt-5 pt-4 border-t border-border-hairline grid grid-cols-1 sm:grid-cols-4 gap-4 text-sm">
-            <div>
-              <p className="text-xs text-ink-muted">WebCCF RegistrationID</p>
-              <p className="font-mono font-semibold text-ink-primary tabular-nums mt-0.5">
-                {barcodeResult.registrationId || 'Pending'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-ink-muted">Profile #</p>
-              <p className="font-mono text-ink-primary tabular-nums mt-0.5">
-                {barcodeResult.profileNumber}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-ink-muted">Status</p>
-              <div className="mt-1">
-                <OrderStatusLabel status={barcodeResult.status} />
-              </div>
-            </div>
-            <div>
-              <p className="text-xs text-ink-muted">Expires</p>
-              <p className="font-mono text-ink-primary tabular-nums mt-0.5">
-                {barcodeResult.expiresAt || '—'}
-              </p>
-            </div>
+            <LockStatePanel
+              error={lookupError}
+              isPartnerAdmin={isPartnerAdmin}
+              supportPhone={instanceConfig.supportPhone}
+              onDismiss={() => setLookupError(null)}
+            />
           </div>
         )}
       </section>
 
       {/* Order Pointers Table */}
-      <section className="bg-surface border border-border-hairline rounded-lg overflow-hidden">
+      <section className="bg-surface border border-border-hairline rounded-xl overflow-hidden">
         <div className="p-4 border-b border-border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-md self-start overflow-x-auto max-w-full">
-            {(
-              [
-                ['active', 'Active'],
-                ['archived', 'Archived'],
-                ['completed', 'Completed'],
-                ['dry_run', 'Dry Run'],
-                ['all', 'All'],
-              ] as const
-            ).map(([key, label]) => (
+          <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg self-start overflow-x-auto max-w-full">
+            {visibleScopeTabs.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setScopeTab(key)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   scopeTab === key
-                    ? 'bg-surface text-ink-primary shadow-sm'
+                    ? 'bg-surface text-ink-primary shadow-xs'
                     : 'text-ink-secondary hover:text-ink-primary'
                 }`}
               >
@@ -679,7 +655,7 @@ export function OrderStatusView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter ID, barcode, stage…"
+              placeholder="Search Profile #, barcode, stage…"
               className="w-full pl-8 pr-3 py-1.5 text-xs text-ink-primary bg-surface border border-border-strong rounded-md focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
             />
           </div>
@@ -695,56 +671,54 @@ export function OrderStatusView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-border-hairline bg-surface-muted/60 text-xs font-medium text-ink-secondary">
-                <th className="py-2.5 px-4 whitespace-nowrap">Reference / Profile #</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Lane &amp; Service</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Order / Profile #</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Package</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Stage</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">WebCCF Barcode</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Mode</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Eligibility</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Clinic Barcode</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Updated</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border-hairline text-xs">
               {!activeCustomerId ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center">
+                  <td colSpan={6} className="px-4 py-12 text-center">
                     <p className="text-sm font-medium text-ink-primary">
                       {isPartnerAdmin
-                        ? 'Select a customer to hydrate profiles'
-                        : 'No customer assigned yet'}
+                        ? 'Select a customer to inspect profiles'
+                        : 'Account assignment pending'}
                     </p>
                     <p className="text-xs text-ink-secondary mt-1 max-w-md mx-auto leading-relaxed">
                       {isPartnerAdmin
-                        ? 'Choose a customer from the top bar (or register one under Admin & Partners) to load their active and archived order pointers.'
-                        : 'Once an administrator assigns your account to a ClearStar Customer ID, your order status records will appear here.'}
+                        ? 'Choose a customer from the top bar or register one under Admin & Connections.'
+                        : `Once your account is linked by your coordinator, your orders and clinic barcodes will appear here. Need help? Call ${instanceConfig.supportPhone}.`}
                     </p>
                   </td>
                 </tr>
               ) : loadingPointers ? (
                 Array.from({ length: 4 }).map((_, idx) => (
-                  <tr key={idx} className="h-10">
-                    <td className="px-4" colSpan={7}>
+                  <tr key={idx} className="h-11">
+                    <td className="px-4" colSpan={6}>
                       <div className="h-3.5 bg-surface-muted rounded w-3/4 animate-pulse" />
                     </td>
                   </tr>
                 ))
               ) : filteredPointers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center">
+                  <td colSpan={6} className="px-4 py-12 text-center">
                     <p className="text-sm font-medium text-ink-primary">
-                      No {scopeTab === 'all' ? '' : `${scopeTab.replace('_', ' ')} `}profiles for{' '}
-                      <span className="font-mono">{activeCustomerId}</span>
+                      No matching orders found
                     </p>
                     <p className="text-xs text-ink-secondary mt-1 max-w-md mx-auto leading-relaxed">
-                      Click Pull Aurora Profiles &amp; Services above or launch a new order in
-                      7-Lane Orders.
+                      Start a new test order or enter an existing 16-digit Order # above to check
+                      its status and clinic barcode.
                     </p>
                     <button
                       type="button"
                       onClick={onNavigateToOrders}
-                      className="mt-4 px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
+                      className="mt-4 px-4 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
                     >
-                      Go to 7-Lane Orders
+                      {isPartnerAdmin ? 'Go to 7-Lane Orders' : 'Order a New Screening'}
                     </button>
                   </td>
                 </tr>
@@ -755,41 +729,38 @@ export function OrderStatusView({
                     <tr
                       key={row.docId}
                       onClick={() => {
-                        if (canDrill) void runAuroraDetailLookup(row.profileNumber);
+                        if (canDrill) void runAuroraDetailLookup(row.profileNumber, true);
                       }}
                       title={
                         canDrill
-                          ? 'Click to drill down into Aurora detail & WebCCF barcode'
-                          : 'Dry run reference (no 16-digit live Profile # yet)'
+                          ? 'Click to open live status & clinic barcode drawer'
+                          : 'Preview reference (no 16-digit live order number yet)'
                       }
-                      className={`h-10 transition-colors ${
+                      className={`h-11 transition-colors ${
                         canDrill
                           ? 'cursor-pointer hover:bg-accent-soft/60'
                           : 'hover:bg-surface-muted/40'
                       }`}
                     >
-                      <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
-                        {row.profileNumber || row.docId}
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
+                        <span className="font-medium">{row.profileNumber || row.docId}</span>
                       </td>
-                      <td className="py-2 px-4 whitespace-nowrap">
+                      <td className="py-2.5 px-4 whitespace-nowrap">
                         <span className="font-mono text-ink-primary">{row.serviceId}</span>
                         <span className="text-ink-muted ml-2">
                           {getServiceLane(row.laneId).eyebrow}
                         </span>
                       </td>
-                      <td className="py-2 px-4 whitespace-nowrap">
+                      <td className="py-2.5 px-4 whitespace-nowrap">
                         <OrderStatusLabel status={row.status} />
                       </td>
-                      <td className="py-2 px-4 text-ink-secondary max-w-[240px] truncate">
-                        {row.stage || '—'}
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <PassFailScoreBadge score={row.passFailScore} />
                       </td>
-                      <td className="py-2 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-ink-primary whitespace-nowrap">
                         {row.registrationId || '—'}
                       </td>
-                      <td className="py-2 px-4 text-ink-secondary whitespace-nowrap">
-                        {row.dryRun ? 'Dry Run' : 'Live'}
-                      </td>
-                      <td className="py-2 px-4 font-mono tabular-nums text-ink-muted text-right whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-ink-muted text-right whitespace-nowrap">
                         {formatTimestamp(row.updatedAt)}
                       </td>
                     </tr>
@@ -800,6 +771,22 @@ export function OrderStatusView({
           </table>
         </div>
       </section>
+
+      <ProfileDetailDrawer
+        open={drawerOpen}
+        profileNumber={drawerProfileNumber}
+        customerId={activeCustomerId}
+        auroraDetail={auroraResult}
+        barcodeDetail={barcodeResult}
+        busyAction={lookupBusy}
+        error={lookupError}
+        isPartnerAdmin={isPartnerAdmin}
+        supportPhone={instanceConfig.supportPhone}
+        onClose={() => setDrawerOpen(false)}
+        onRefreshAurora={(p) => void runAuroraDetailLookup(p, true)}
+        onFetchBarcode={(p) => void runWebCcfLookup(p, true)}
+        onDismissError={() => setLookupError(null)}
+      />
     </div>
   );
 }

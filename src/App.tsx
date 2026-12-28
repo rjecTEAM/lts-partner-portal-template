@@ -6,7 +6,7 @@ import {
   Menu,
   Send,
   ShieldCheck,
-  Users,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -30,7 +30,7 @@ function WorkspaceShell() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
-        <p className="text-sm text-ink-secondary">Initializing workspace…</p>
+        <p className="text-sm text-ink-secondary">Loading your portal…</p>
       </div>
     );
   }
@@ -48,15 +48,33 @@ function WorkspaceShell() {
     icon: typeof Send;
     partnerOnly?: boolean;
   }> = [
-    { id: 'billing', label: 'Billing & Invoices', icon: CreditCard },
-    { id: 'orders', label: '7-Lane Orders', icon: Send },
-    { id: 'status', label: 'Status & Barcodes', icon: ClipboardList },
-    { id: 'admin', label: 'Admin & Partners', icon: Users, partnerOnly: true },
+    {
+      id: 'billing',
+      label: isPartnerAdmin ? 'Billing & Profit Share' : 'Billing & Receipts',
+      icon: CreditCard,
+    },
+    {
+      id: 'orders',
+      label: isPartnerAdmin ? '7-Lane Orders' : 'Order a Test',
+      icon: Send,
+    },
+    {
+      id: 'status',
+      label: isPartnerAdmin ? 'Profiles & Barcodes' : 'Results & Barcodes',
+      icon: ClipboardList,
+    },
+    {
+      id: 'admin',
+      label: 'Admin & Connections',
+      icon: SlidersHorizontal,
+      partnerOnly: true,
+    },
   ];
 
   const visibleNavItems = navItems.filter((item) => !item.partnerOnly || isPartnerAdmin);
   const currentTitle =
-    visibleNavItems.find((item) => item.id === effectiveView)?.label ?? 'Billing & Invoices';
+    visibleNavItems.find((item) => item.id === effectiveView)?.label ??
+    (isPartnerAdmin ? 'Billing & Profit Share' : 'Billing & Receipts');
 
   const handleNav = (view: WorkspaceView) => {
     setActiveView(view);
@@ -75,20 +93,27 @@ function WorkspaceShell() {
         )}
 
         <aside
-          className={`fixed inset-y-0 left-0 z-40 w-64 bg-surface-muted border-r border-border-hairline flex flex-col transition-transform duration-150 ease-out lg:static lg:translate-x-0 ${
+          className={`fixed inset-y-0 left-0 z-40 w-64 bg-surface border-r border-border-hairline flex flex-col transition-transform duration-150 ease-out lg:static lg:translate-x-0 ${
             mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <div className="h-14 px-5 flex items-center justify-between border-b border-border-hairline shrink-0">
+          <div className="h-15 px-5 flex items-center justify-between border-b border-border-hairline shrink-0">
             <button
               type="button"
               onClick={() => handleNav('billing')}
-              className="flex items-center gap-2 text-ink-primary min-w-0"
+              className="flex items-center gap-2.5 text-ink-primary min-w-0 text-left"
             >
-              <ShieldCheck className="w-4 h-4 text-accent shrink-0" />
-              <span className="font-display text-sm font-semibold tracking-tight truncate">
-                {instanceConfig.brandName}
+              <span className="w-7 h-7 rounded-md bg-accent-soft border border-accent/15 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-accent" />
               </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm font-semibold tracking-tight truncate">
+                  {instanceConfig.brandName}
+                </span>
+                <span className="block text-[11px] text-ink-muted truncate">
+                  {isPartnerAdmin ? 'Partner & Admin Console' : 'Client Portal'}
+                </span>
+              </div>
             </button>
             <button
               type="button"
@@ -109,10 +134,10 @@ function WorkspaceShell() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNav(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-surface text-accent border border-border-hairline'
-                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface/60 border border-transparent'
+                      ? 'bg-accent-soft text-accent border border-accent/15'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-muted/70 border border-transparent'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -122,12 +147,12 @@ function WorkspaceShell() {
             })}
           </nav>
 
-          <div className="p-4 border-t border-border-hairline text-xs space-y-1">
+          <div className="p-4 border-t border-border-hairline bg-surface-muted/35 text-xs space-y-1">
             <p className="font-medium text-ink-primary truncate">
               {profile?.displayName || user.displayName || user.email}
             </p>
             <p className="text-ink-muted truncate">{user.email}</p>
-            <p className="text-ink-secondary pt-1">
+            <p className="text-ink-secondary pt-1 font-medium">
               {isAdmin ? 'Platform Admin' : profile ? formatRole(profile.role) : 'Customer'}
             </p>
             <p className="text-[11px] text-ink-muted pt-2 border-t border-border-hairline/70">
@@ -137,7 +162,7 @@ function WorkspaceShell() {
         </aside>
 
         <div className="flex-1 min-w-0 flex flex-col">
-          <header className="h-14 bg-surface border-b border-border-hairline px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
+          <header className="h-15 bg-surface/95 backdrop-blur-sm border-b border-border-hairline px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -147,7 +172,7 @@ function WorkspaceShell() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <span className="font-medium text-sm text-ink-primary truncate whitespace-nowrap hidden md:inline">
+              <span className="font-display font-semibold text-sm text-ink-primary truncate whitespace-nowrap hidden md:inline">
                 {currentTitle}
               </span>
               <span className="text-ink-muted hidden md:inline" aria-hidden="true">
