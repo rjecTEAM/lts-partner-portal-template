@@ -59,6 +59,7 @@ import {
   dispatchStripePortalSession,
   dispatchWebCcfBarcode,
   dispatchWebCcfCollectionSites,
+  pingAzureGateway,
 } from './src/server/gatewayClient.ts';
 import {
   getDistributorId,
@@ -436,19 +437,20 @@ app.post('/api/mcp/aurora/test-connection', requireFirebaseAuth, async (req: Req
       });
     }
     if (isAzureGatewayConfigured()) {
-      const host = new URL(process.env.AZURE_MCP_GATEWAY_URL!.trim()).host;
+      const ping = await pingAzureGateway();
       res.json({
-        ok: true,
+        ok: ping.ok && ping.systems?.aurora !== false,
         authMode: 'azure_gateway',
-        gatewayHost: host,
+        gatewayHost: ping.host,
         serviceAsmxPath: '/v1/aurora/services',
         profileAsmxPath: '/v1/aurora/status',
-        tokenEndpointPath: '/v1/aurora/*',
-        boidConfigured: true,
-        soapWsdlReachable: true,
-        tokenAcquired: true,
-        message: `Aurora is routed through Hub-and-Spoke Azure MCP Gateway (${host}).`,
-        testedAt: new Date().toISOString(),
+        tokenEndpointPath: '/v1/health',
+        boidConfigured: ping.systems?.aurora !== false,
+        soapWsdlReachable: ping.ok,
+        tokenAcquired: ping.ok,
+        upstreamStatus: ping.upstreamStatus,
+        message: ping.message,
+        testedAt: ping.testedAt,
       });
       return;
     }
@@ -633,17 +635,17 @@ app.post(
         });
       }
       if (isAzureGatewayConfigured()) {
-        const host = new URL(process.env.AZURE_MCP_GATEWAY_URL!.trim()).host;
+        const ping = await pingAzureGateway();
         res.json({
-          ok: true,
-          serviceHost: host,
+          ok: ping.ok && ping.systems?.screenmenow !== false,
+          serviceHost: ping.host,
           servicePath: '/v1/screenmenow/invite',
           dryRun: (process.env.SMN_DRY_RUN ?? 'false').toLowerCase() === 'true',
-          boidConfigured: true,
-          wsdlReachable: true,
+          boidConfigured: ping.systems?.screenmenow !== false,
+          wsdlReachable: ping.ok,
           notificationUrlConfigured: Boolean(process.env.CLEARSTAR_NOTIFY_TOKEN?.trim()),
-          message: `ScreenMeNow is routed through Hub-and-Spoke Azure MCP Gateway (${host}).`,
-          testedAt: new Date().toISOString(),
+          message: ping.message,
+          testedAt: ping.testedAt,
         });
         return;
       }
@@ -736,15 +738,16 @@ app.post(
         });
       }
       if (isAzureGatewayConfigured()) {
-        const host = new URL(process.env.AZURE_MCP_GATEWAY_URL!.trim()).host;
+        const ping = await pingAzureGateway();
         res.json({
-          ok: true,
+          ok: ping.ok && ping.systems?.webccf !== false,
           authMode: 'azure_gateway',
-          baseHost: host,
-          tokenEndpointPath: '/v1/webccf/barcode',
-          tokenAcquired: true,
-          message: `WebCCF is routed through Hub-and-Spoke Azure MCP Gateway (${host}).`,
-          testedAt: new Date().toISOString(),
+          baseHost: ping.host,
+          tokenEndpointPath: '/v1/health',
+          tokenAcquired: ping.ok,
+          upstreamStatus: ping.upstreamStatus,
+          message: ping.message,
+          testedAt: ping.testedAt,
         });
         return;
       }

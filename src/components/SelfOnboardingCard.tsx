@@ -173,11 +173,11 @@ export function SelfOnboardingCard({
           Connect Your ClearStar Aurora Account
         </h1>
         <p className="text-sm text-ink-secondary leading-relaxed">
-          Once your user and customer account are created in ClearStar Aurora, enter your{' '}
-          <span className="font-mono text-xs text-ink-primary">CS_AURORA_CLIENT_ID</span> and{' '}
-          <span className="font-mono text-xs text-ink-primary">CS_AURORA_CLIENT_SECRET</span> in
-          Google AI Studio (<strong className="text-ink-primary">Settings &rarr; Secrets</strong>)
-          and link your ID below. Aurora and ScreenMeNow unlock together automatically.
+          Enter just 2 secrets in Google AI Studio (
+          <strong className="text-ink-primary">Settings &rarr; Secrets</strong>):{' '}
+          <span className="font-mono text-xs text-ink-primary">AZURE_MCP_GATEWAY_URL</span> and{' '}
+          <span className="font-mono text-xs text-ink-primary">AZURE_MCP_API_KEY</span>. Aurora,
+          ScreenMeNow, and ClearMD unlock together automatically from your Azure MCP Hub.
         </p>
       </div>
 
@@ -198,13 +198,13 @@ export function SelfOnboardingCard({
           <div className="space-y-0.5">
             <p className="font-semibold">
               {auroraStatus?.configured
-                ? `Aurora Connected · ${smnStatus?.configured ? 'ScreenMeNow Auto-Unlocked' : 'Ready'}`
+                ? `Azure MCP Hub Connected · ${smnStatus?.configured ? 'Aurora + ScreenMeNow Ready' : 'Ready'}`
                 : 'Add 2 Secrets in AI Studio -> Settings -> Secrets'}
             </p>
             <p className="text-ink-secondary">
               {auroraStatus?.configured
-                ? `Active host: ${auroraStatus.baseUrlHost} — complete the form below to load your portal.`
-                : 'CS_AURORA_CLIENT_ID and CS_AURORA_CLIENT_SECRET (you can still finish linking your Customer ID now).'}
+                ? `Active hub: ${auroraStatus.baseUrlHost} — complete the form below to load your portal.`
+                : 'AZURE_MCP_GATEWAY_URL and AZURE_MCP_API_KEY (you can still link your Customer ID below now).'}
             </p>
           </div>
         </div>

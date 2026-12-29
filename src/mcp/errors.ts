@@ -69,9 +69,7 @@ export function getScreenMeNowStatus(): SystemLockStatus {
     configured,
     dryRun,
     mode: !configured ? 'locked' : dryRun ? 'dry_run' : 'live',
-    missingEnvVars: configured
-      ? []
-      : ['CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or SMN_USER + SMN_PASS)'],
+    missingEnvVars: configured ? [] : ['AZURE_MCP_GATEWAY_URL', 'AZURE_MCP_API_KEY'],
     baseUrlHost: getSafeHost(
       process.env.SMN_SERVICE_URL,
       'https://www.screenmenow.com/services/sendrequest.asmx'
@@ -106,14 +104,10 @@ export function getAuroraStatus(): SystemLockStatus {
     configured,
     dryRun: false,
     mode: configured ? 'live' : 'locked',
-    missingEnvVars: configured
-      ? []
-      : [
-          'CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or CS_AURORA_USER + CS_AURORA_PASS + CS_BOID)',
-        ],
+    missingEnvVars: configured ? [] : ['AZURE_MCP_GATEWAY_URL', 'AZURE_MCP_API_KEY'],
     baseUrlHost: getSafeHost(
       process.env.CS_GATEWAY_BASE_URL,
-      'https://testgateway.clearstar.net'
+      'https://gateway.clearstar.net'
     ),
     readOnly: true,
     transport,
@@ -143,9 +137,7 @@ export function getWebCcfStatus(): SystemLockStatus {
     configured,
     dryRun: false,
     mode: configured ? 'live' : 'locked',
-    missingEnvVars: configured
-      ? []
-      : ['Optional: use sidebar WebCCF Portal link, or add WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET'],
+    missingEnvVars: configured ? [] : ['AZURE_MCP_GATEWAY_URL', 'AZURE_MCP_API_KEY'],
     baseUrlHost: getSafeHost(
       process.env.WEBCCF_BASE_URL,
       'https://widget.webccf.com'
