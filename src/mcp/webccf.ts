@@ -385,6 +385,15 @@ export async function lookupDirectWebCcfBarcode(
       });
     }
 
+    if (resp.status === 404) {
+      throw new FailClosedError({
+        status: 400,
+        code: 'VALIDATION_FAILED',
+        system: 'webccf',
+        error: 'ClearMD registrationId was not found (HTTP 404).',
+      });
+    }
+
     if (!resp.ok) {
       throw new FailClosedError({
         status: 502,
@@ -469,6 +478,24 @@ export async function lookupDirectWebCcfCollectionSites(
       code: 'UPSTREAM_ERROR',
       system: 'webccf',
       error: 'ClearMD Collection Sites API rejected the OAuth Bearer token (403).',
+    });
+  }
+
+  if (resp.status === 400 || resp.status === 404) {
+    let detail = 'ClearMD requires an existing, valid RegistrationId to list collection sites.';
+    try {
+      const errBody = (await resp.json()) as { primaryMessage?: unknown };
+      if (typeof errBody.primaryMessage === 'string' && errBody.primaryMessage.trim()) {
+        detail = errBody.primaryMessage.trim().slice(0, 180);
+      }
+    } catch {
+      // Keep default non-PII message
+    }
+    throw new FailClosedError({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+      system: 'webccf',
+      error: detail,
     });
   }
 

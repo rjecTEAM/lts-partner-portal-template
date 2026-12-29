@@ -708,6 +708,10 @@ export async function getDirectAuroraServiceDetail(
         boid: creds.boid,
         customerId: input.customerId,
         serviceNo: input.serviceId,
+        extra: {
+          sDotConnectExample: '',
+          sGWOrderFieldsExample: '',
+        },
       },
       defaultOrderedParams: [
         ['sUserName', creds.username],
@@ -715,6 +719,8 @@ export async function getDirectAuroraServiceDetail(
         ['iBOID', creds.boid],
         ['sCustID', input.customerId],
         ['sServiceNo', input.serviceId],
+        ['sDotConnectExample', ''],
+        ['sGWOrderFieldsExample', ''],
       ],
       extraHeaders,
     });

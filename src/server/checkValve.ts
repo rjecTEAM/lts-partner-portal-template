@@ -129,6 +129,16 @@ export function sanitizeInviteResponse(input: {
   };
 }
 
+function parseBoolFlag(raw: unknown): boolean {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw !== 0;
+  if (typeof raw === 'string') {
+    const v = raw.trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
+  }
+  return false;
+}
+
 /**
  * One-Way Check Valve (Aurora Level 1 — ClearStar CSGWCustomer GetCustomers / GetCustomerDetail):
  * Projects only non-PII organization identifiers for customer account lists & portal headers.
@@ -138,15 +148,25 @@ export function sanitizeAuroraCustomer(raw: Record<string, unknown>): SanitizedA
     raw.sCustID ?? raw.CustID ?? raw.customerId ?? raw.custId,
     FIELD_LIMITS.customerId
   );
+  const suspended = parseBoolFlag(raw.bIsSuspended ?? raw.bSuspended);
+  const explicitlyInactive =
+    raw.active === false || (raw.bActive !== undefined && !parseBoolFlag(raw.bActive));
   return {
     customerId: cid,
     distributorId: cleanString(
-      raw.distributorId ?? raw.distributor ?? raw.sParentCustID,
+      raw.distributorId ?? raw.distributor ?? raw.sParentID ?? raw.sParentCustomer ?? raw.sParentCustID,
       FIELD_LIMITS.distributorId
     ),
     name:
       cleanString(
-        raw.sCustName ?? raw.sCompanyName ?? raw.CustName ?? raw.name ?? raw.companyName ?? raw.customerName,
+        raw.sName ??
+          raw.sShortName ??
+          raw.sCustName ??
+          raw.sCompanyName ??
+          raw.CustName ??
+          raw.name ??
+          raw.companyName ??
+          raw.customerName,
         FIELD_LIMITS.customerName
       ) || cid,
     billingMode: normalizeBillingMode(raw.billingMode),
@@ -154,7 +174,7 @@ export function sanitizeAuroraCustomer(raw: Record<string, unknown>): SanitizedA
       raw.defaultServiceId ?? raw.serviceId ?? raw.sServiceNo,
       FIELD_LIMITS.serviceId
     ),
-    active: raw.active !== false && raw.bActive !== 'false' && raw.bSuspended !== 'true',
+    active: !suspended && !explicitlyInactive,
   };
 }
 
@@ -182,16 +202,6 @@ export function sanitizeCollectionSite(raw: Record<string, unknown>): SanitizedC
   };
 }
 
-function parseBoolFlag(raw: unknown): boolean {
-  if (typeof raw === 'boolean') return raw;
-  if (typeof raw === 'number') return raw !== 0;
-  if (typeof raw === 'string') {
-    const v = raw.trim().toLowerCase();
-    return v === 'true' || v === '1' || v === 'yes';
-  }
-  return false;
-}
-
 function extractIncludedServices(raw: Record<string, unknown>): string[] {
   const pkgSrc = raw.PkgSvc ?? raw.pkgSvc ?? raw.includedServices;
   if (!pkgSrc) return [];
@@ -204,7 +214,7 @@ function extractIncludedServices(raw: Record<string, unknown>): string[] {
     } else if (entry && typeof entry === 'object') {
       const rec = entry as Record<string, unknown>;
       const clean = cleanString(
-        rec.sServiceNo ?? rec.serviceId ?? rec.ServiceNo ?? rec.code,
+        rec.sPkgSvcNo ?? rec.sServiceNo ?? rec.serviceId ?? rec.ServiceNo ?? rec.code,
         FIELD_LIMITS.serviceId
       );
       if (clean) ids.push(clean);
@@ -215,7 +225,7 @@ function extractIncludedServices(raw: Record<string, unknown>): string[] {
 
 /**
  * One-Way Check Valve (Aurora Level 2a — ClearStar GetServices):
- * Projects official `sServiceNo`, `bIsPackage`, `sType` (`N/L` | `S`), and `PkgSvc` child service codes.
+ * Projects official `sServiceNo`, `sCustomServiceName`/`sServiceName`, `bIsPackage`, `sType`, and `PkgSvc` child codes.
  */
 export function sanitizeAuroraServicePackage(
   customerId: string,
@@ -226,23 +236,45 @@ export function sanitizeAuroraServicePackage(
     FIELD_LIMITS.serviceId
   );
   const rawType = cleanString(raw.sType ?? raw.serviceType ?? raw.Type, 10).toUpperCase();
-  const serviceType: 'N/L' | 'S' | '' =
-    rawType === 'N/L' || rawType === 'NL' ? 'N/L' : rawType === 'S' ? 'S' : '';
+  const serviceType: 'N/L' | 'L' | 'N' | 'S' | '' =
+    rawType === 'N/L' || rawType === 'NL'
+      ? 'N/L'
+      : rawType === 'L'
+        ? 'L'
+        : rawType === 'N'
+          ? 'N'
+          : rawType === 'S'
+            ? 'S'
+            : '';
   const isPackage = parseBoolFlag(raw.bIsPackage ?? raw.isPackage ?? raw.IsPackage);
+  const suspended = parseBoolFlag(raw.bIsSuspended ?? raw.bSuspended);
+  const hidden =
+    (raw.bVisible !== undefined && !parseBoolFlag(raw.bVisible)) ||
+    (raw.bIsVisible !== undefined && !parseBoolFlag(raw.bIsVisible));
 
   return {
     customerId: cleanString(customerId, FIELD_LIMITS.customerId),
     serviceId: sid,
     displayName:
       cleanString(
-        raw.sServiceName ?? raw.sDisplayName ?? raw.displayName ?? raw.sDesc ?? raw.name ?? raw.title,
+        raw.sCustomServiceName ??
+          raw.sServiceName ??
+          raw.sDisplayName ??
+          raw.displayName ??
+          raw.sDesc ??
+          raw.name ??
+          raw.title,
         120
       ) || sid,
     laneId: normalizeLane(raw.laneId),
     isPackage,
     serviceType,
     includedServices: extractIncludedServices(raw),
-    active: raw.active !== false && raw.bActive !== 'false',
+    active:
+      raw.active !== false &&
+      !suspended &&
+      !hidden &&
+      (raw.bActive === undefined || parseBoolFlag(raw.bActive)),
   };
 }
 

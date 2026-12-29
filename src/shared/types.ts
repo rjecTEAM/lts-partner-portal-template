@@ -366,8 +366,8 @@ export interface SanitizedAuroraServicePackage {
   laneId: ServiceLaneId;
   /** Official ClearStar GetServices bIsPackage flag (true = Package, false = Individual Service) */
   isPackage: boolean;
-  /** Official ClearStar GetServices sType flag ('N/L' = requires AddOrderToProfile, 'S' = auto-ordered) */
-  serviceType: 'N/L' | 'S' | '';
+  /** Official ClearStar GetServices sType flag ('N/L' | 'L' | 'N' = requires AddOrderToProfile, 'S' = auto-ordered) */
+  serviceType: 'N/L' | 'L' | 'N' | 'S' | '';
   /** Included child service IDs (PkgSvc nodes) when isPackage=true */
   includedServices: string[];
   active: boolean;

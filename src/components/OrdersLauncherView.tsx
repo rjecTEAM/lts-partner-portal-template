@@ -508,7 +508,11 @@ export function OrdersLauncherView({
                 Click any active package to auto-fill checkout and invitation forms below.
               </p>
             </div>
-            {isPartnerAdmin && selectedAuroraService?.serviceType === 'N/L' && (
+            {isPartnerAdmin &&
+              selectedAuroraService &&
+              !selectedAuroraService.isPackage &&
+              selectedAuroraService.serviceType &&
+              selectedAuroraService.serviceType !== 'S' && (
               <button
                 type="button"
                 disabled={loadingDetail}
@@ -518,7 +522,7 @@ export function OrdersLauncherView({
                 <ListChecks className="w-3.5 h-3.5 text-accent" />
                 {loadingDetail
                   ? 'Loading GetServiceDetail…'
-                  : `Inspect N/L Fields (${selectedAuroraService.serviceId})`}
+                  : `Inspect ${selectedAuroraService.serviceType} Fields (${selectedAuroraService.serviceId})`}
               </button>
             )}
           </div>
