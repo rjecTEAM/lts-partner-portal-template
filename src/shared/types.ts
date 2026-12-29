@@ -155,6 +155,7 @@ export interface InstanceConfigSnapshot {
   customerIdPrefix: string;
   applicantPortalUrl: string;
   auroraB2bPortalUrl: string;
+  webccfPortalUrl: string;
   stripeCustomerPortalConfigured: boolean;
   stripeConnectConfigured: boolean;
   upstreamTransport: UpstreamTransport;

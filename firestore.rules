@@ -278,11 +278,43 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Explicit Platform Admin presence records (provision first UID via Firebase Console; see SETUP.md)
+    // First-owner self-onboarding lock (claimed once by the first verified Google user; immutable thereafter)
+    match /workspace/{docId} {
+      allow get: if isSignedIn() && docId == 'owner';
+      allow create: if isVerified()
+        && docId == 'owner'
+        && !exists(/databases/$(database)/documents/workspace/owner)
+        && incoming().keys().hasAll(['ownerUid', 'accountType', 'customerId', 'distributorId', 'onboardedAt'])
+        && incoming().keys().hasOnly(['ownerUid', 'accountType', 'customerId', 'distributorId', 'brandName', 'onboardedAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().accountType in ['partner', 'customer']
+        && isValidCustomerId(incoming().customerId, true)
+        && isValidDistributorId(incoming().distributorId, true)
+        && (!('brandName' in incoming()) || (incoming().brandName is string && incoming().brandName.size() <= 120))
+        && incoming().onboardedAt == request.time;
+      allow update: if isAdmin() && docId == 'owner';
+      allow delete: if false;
+    }
+
+    // Explicit Platform Admin presence records (auto-bootstrapped once by /workspace/owner)
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
-      allow create, update: if isAdmin()
+      allow create: if isVerified()
+        && isValidId(uid)
+        && incoming().keys().hasAll(['uid', 'grantedAt'])
+        && incoming().keys().hasOnly(['uid', 'grantedAt'])
+        && incoming().uid == uid
+        && incoming().grantedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == uid
+            && exists(/databases/$(database)/documents/workspace/owner)
+            && get(/databases/$(database)/documents/workspace/owner).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isAdmin()
         && isValidId(uid)
         && incoming().keys().hasAll(['uid', 'grantedAt'])
         && incoming().keys().hasOnly(['uid', 'grantedAt'])

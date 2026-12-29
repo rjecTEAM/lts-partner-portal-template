@@ -1,6 +1,6 @@
 # White-Label Screening Partner & Customer Billing Portal Template
 
-A **Google AI Studio–ready** master template for launching dedicated **per-customer billing & ordering apps** and **white-label screening partner / distributor portals** connected directly to **ClearStar Aurora**, **ScreenMeNow**, and **WebCCF / Medical Review Office** (with optional **Azure MCP Gateway** hub-and-spoke scaling) and **Stripe**.
+A **Google AI Studio–ready** master template for launching dedicated **per-distributor** and **per-customer** screening portals. Once LTS creates the human user and customer in **ClearStar Aurora**, the user enters just **`CS_AURORA_CLIENT_ID`** and **`CS_AURORA_CLIENT_SECRET`** in Google AI Studio **Settings → Secrets** and completes the **1-screen in-app self-onboarding**—unlocking **Aurora** and **ScreenMeNow** automatically, while keeping **WebCCF / Medical Review Office** cleanly accessible via a sidebar portal link (separate username).
 
 ---
 
@@ -8,11 +8,11 @@ A **Google AI Studio–ready** master template for launching dedicated **per-cus
 
 Each ClearStar integration has its own TypeScript module, standalone `@modelcontextprotocol/sdk` server, and JSON manifest (`mcp/registry.mcp.json`):
 
-| System | Manifest & Server | Official Protocol & Endpoints | Role in Progressive Chain |
+| System | Manifest & Server | Connection in AI Studio | Role in Progressive Chain |
 |---|---|---|---|
-| **1. Aurora (Read-Only)** | [`mcp/aurora.mcp.json`](./mcp/aurora.mcp.json) · `src/mcp/auroraServer.ts` | ClearStar SOAP `.asmx` (`CSGWService/service.asmx` `GetServices` & `GetServiceDetail`; `csgwprofile/profile.asmx` `GetProfileDetail` + `PassFailStatus` 0–3) + OAuth 2.0 Service Account | Loads live `sServiceNo` packages (`bIsPackage`, `sType`), field schemas (`iFieldID`, `sColumnName`, `DD:` options), and non-PII profile status/eligibility score |
-| **2. ScreenMeNow** | [`mcp/screenmenow.mcp.json`](./mcp/screenmenow.mcp.json) · `src/mcp/screenmenowServer.ts` | ClearStar SOAP `.asmx` (`sendrequest.asmx` `SendRequestEmailWithNotification2`) + webhook `/api/webhooks/clearstar/notify` | Consumes `customerId` + `sServiceNo`, forwards applicant `firstname`/`lastname`/`email` + `notificationUrl` (never stored in Firestore), emits 16-digit `ProfileNumber` |
-| **3. WebCCF / MRO** | [`mcp/webccf.mcp.json`](./mcp/webccf.mcp.json) · `src/mcp/webccfServer.ts` | OAuth 2.0 `ClientID` + `ClientSecret` on `https://www.medicalreviewoffice.com` (+ optional SOAP fallback) | Consumes `customerId` + 16-digit `ProfileNumber`, emits non-PII `RegistrationID` clinic barcode pass and expiry date |
+| **1. Aurora (Read-Only)** | [`mcp/aurora.mcp.json`](./mcp/aurora.mcp.json) · `src/mcp/auroraServer.ts` | **`CS_AURORA_CLIENT_ID` + `CS_AURORA_CLIENT_SECRET`** *(plus optional SOAP `CS_AURORA_USER`/`CS_AURORA_PASS`/`CS_BOID` for `GetServices`, `GetServiceDetail`, `GetProfileDetail`)* | Authenticates the innovator/customer and loads active `sServiceNo` packages, field schemas, and non-PII profile status & `PassFailStatus` (0–3) |
+| **2. ScreenMeNow** | [`mcp/screenmenow.mcp.json`](./mcp/screenmenow.mcp.json) · `src/mcp/screenmenowServer.ts` | **Auto-unlocked with Aurora** for checkout links *(optional `SMN_USER`/`SMN_PASS` for direct `SendRequestEmailWithNotification2` SOAP email invites + `/api/webhooks/clearstar/notify`)* | Consumes `customerId` + `sServiceNo`, launches checkout or forwards applicant `firstname`/`lastname`/`email` (never stored in Firestore), emits 16-digit `ProfileNumber` |
+| **3. WebCCF / MRO (On the Side)** | [`mcp/webccf.mcp.json`](./mcp/webccf.mcp.json) · `src/mcp/webccfServer.ts` | **Sidebar portal link (`https://www.medicalreviewoffice.com`)** for separate WebCCF username *(optional `WEBCCF_CLIENT_ID` + `WEBCCF_CLIENT_SECRET` for inline barcode lookup)* | Keeps separate-login WebCCF / MRO accessible on the side without adding extra secrets to onboarding |
 
 ---
 

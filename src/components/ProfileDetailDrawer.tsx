@@ -3,6 +3,7 @@ import {
   Barcode,
   Check,
   Copy,
+  ExternalLink,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -30,7 +31,7 @@ function formatShortDate(val: unknown): string {
 /**
  * Slide-over Order Detail & Clinic Barcode Pass Drawer.
  * Unifies ClearStar Aurora GetProfileDetail (status + PassFailStatus + milestones)
- * with WebCCF / Medical Review Office RegistrationID clinic barcode in one clean surface.
+ * with WebCCF / Medical Review Office clinic barcode (or side portal link when separate login is used).
  */
 export function ProfileDetailDrawer({
   open,
@@ -42,6 +43,8 @@ export function ProfileDetailDrawer({
   error,
   isPartnerAdmin,
   supportPhone,
+  webccfConfigured = false,
+  webccfPortalUrl = 'https://www.medicalreviewoffice.com/',
   onClose,
   onRefreshAurora,
   onFetchBarcode,
@@ -56,6 +59,8 @@ export function ProfileDetailDrawer({
   error: FailClosedPayload | null;
   isPartnerAdmin: boolean;
   supportPhone?: string;
+  webccfConfigured?: boolean;
+  webccfPortalUrl?: string;
   onClose: () => void;
   onRefreshAurora: (profileNo: string) => void;
   onFetchBarcode: (profileNo: string) => void;
@@ -212,25 +217,37 @@ export function ProfileDetailDrawer({
             )}
           </section>
 
-          {/* WebCCF / Medical Review Office Clinic Barcode Pass */}
+          {/* WebCCF / Medical Review Office Clinic Barcode Pass (Optional API or Separate Portal Link) */}
           <section className="space-y-3 pt-2 border-t border-border-hairline">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Clinic Barcode Pass
+                WebCCF / Clinic Barcode Pass
               </h3>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => onFetchBarcode(profileNumber)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover disabled:opacity-50"
-              >
-                <Barcode className="w-3.5 h-3.5" />
-                {busyAction === 'webccf'
-                  ? 'Fetching pass…'
-                  : activeRegistrationId
-                    ? 'Refresh barcode'
-                    : 'Get clinic barcode'}
-              </button>
+              {webccfConfigured ? (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => onFetchBarcode(profileNumber)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover disabled:opacity-50"
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  {busyAction === 'webccf'
+                    ? 'Fetching pass…'
+                    : activeRegistrationId
+                      ? 'Refresh barcode'
+                      : 'Get clinic barcode'}
+                </button>
+              ) : (
+                <a
+                  href={webccfPortalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover"
+                >
+                  Open MRO Portal
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
 
             {activeRegistrationId ? (
@@ -280,7 +297,7 @@ export function ProfileDetailDrawer({
                   </button>
                 </div>
               </div>
-            ) : (
+            ) : webccfConfigured ? (
               <div className="rounded-lg border border-border-hairline bg-surface-muted/40 p-5 text-center space-y-3">
                 <p className="text-xs text-ink-secondary leading-relaxed">
                   Retrieve the clinic registration barcode directly from Medical Review Office /
@@ -295,6 +312,23 @@ export function ProfileDetailDrawer({
                   <Barcode className="w-3.5 h-3.5" />
                   {busyAction === 'webccf' ? 'Loading barcode…' : 'Retrieve Clinic Barcode'}
                 </button>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-border-hairline bg-surface-muted/40 p-5 text-center space-y-3">
+                <p className="text-xs text-ink-secondary leading-relaxed">
+                  WebCCF uses a separate username. Open the Medical Review Office portal directly
+                  to manage clinic passes or MRO actions for Profile{' '}
+                  <span className="font-mono text-ink-primary">#{profileNumber}</span>.
+                </p>
+                <a
+                  href={webccfPortalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open WebCCF / MRO Portal
+                </a>
               </div>
             )}
           </section>

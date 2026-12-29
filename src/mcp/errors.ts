@@ -50,23 +50,28 @@ export function getScreenMeNowStatus(): SystemLockStatus {
     return buildAzureProxiedStatus('screenmenow', 'ScreenMeNow (via Azure)', false);
   }
 
-  const missing: string[] = [];
-  if (!isSet('SMN_USER')) missing.push('SMN_USER');
-  if (!isSet('SMN_PASS')) missing.push('SMN_PASS');
-
+  const hasDirectSmn = isSet('SMN_USER') && isSet('SMN_PASS');
+  const hasAuroraOAuth = isSet('CS_AURORA_CLIENT_ID') && isSet('CS_AURORA_CLIENT_SECRET');
+  const hasAuroraSoap = isSet('CS_AURORA_USER') && isSet('CS_AURORA_PASS');
+  const configured = hasDirectSmn || hasAuroraOAuth || hasAuroraSoap;
   const dryRun = (process.env.SMN_DRY_RUN ?? 'true').toLowerCase() !== 'false';
-  const configured = missing.length === 0;
   const transport = getUpstreamTransport();
+
+  const label = hasDirectSmn
+    ? 'ScreenMeNow (Direct SOAP + Checkout)'
+    : hasAuroraOAuth || hasAuroraSoap
+      ? 'ScreenMeNow (Linked via Aurora)'
+      : 'ScreenMeNow';
 
   return {
     id: 'screenmenow',
-    label: 'ScreenMeNow (SendRequestEmailWithNotification2)',
+    label,
     configured,
     dryRun,
     mode: !configured ? 'locked' : dryRun ? 'dry_run' : 'live',
     missingEnvVars: configured
       ? []
-      : ['SMN_USER + SMN_PASS (+ CS_BOID) — or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY'],
+      : ['CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or SMN_USER + SMN_PASS)'],
     baseUrlHost: getSafeHost(
       process.env.SMN_SERVICE_URL,
       'https://www.screenmenow.com/services/sendrequest.asmx'
@@ -104,7 +109,7 @@ export function getAuroraStatus(): SystemLockStatus {
     missingEnvVars: configured
       ? []
       : [
-          'CS_AURORA_USER + CS_AURORA_PASS + CS_BOID (SOAP) or CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (OAuth)',
+          'CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or CS_AURORA_USER + CS_AURORA_PASS + CS_BOID)',
         ],
     baseUrlHost: getSafeHost(
       process.env.CS_GATEWAY_BASE_URL,
@@ -130,7 +135,7 @@ export function getWebCcfStatus(): SystemLockStatus {
       ? 'WebCCF / MRO (OAuth + SOAP)'
       : hasOAuth
         ? 'WebCCF / MRO (OAuth)'
-        : 'WebCCF / Medical Review Office';
+        : 'WebCCF / MRO (Optional Separate Login)';
 
   return {
     id: 'webccf',
@@ -140,9 +145,7 @@ export function getWebCcfStatus(): SystemLockStatus {
     mode: configured ? 'live' : 'locked',
     missingEnvVars: configured
       ? []
-      : [
-          'WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET (or AZURE_MCP_GATEWAY_URL + AZURE_MCP_API_KEY)',
-        ],
+      : ['Optional: use sidebar WebCCF Portal link, or add WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET'],
     baseUrlHost: getSafeHost(
       process.env.WEBCCF_BASE_URL,
       'https://www.medicalreviewoffice.com'

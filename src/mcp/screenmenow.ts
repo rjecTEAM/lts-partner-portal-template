@@ -126,9 +126,15 @@ export async function testDirectScreenMeNowConnection(): Promise<ScreenMeNowConn
   const dryRun = (process.env.SMN_DRY_RUN ?? 'true').toLowerCase() !== 'false';
   const boidConfigured = Boolean(process.env.CS_BOID?.trim());
   const notificationUrlConfigured = Boolean(resolveClearStarNotificationUrl());
-  const hasCreds = Boolean(process.env.SMN_USER?.trim() && process.env.SMN_PASS?.trim());
+  const hasSoapCreds = Boolean(
+    (process.env.SMN_USER?.trim() && process.env.SMN_PASS?.trim()) ||
+      (process.env.CS_AURORA_USER?.trim() && process.env.CS_AURORA_PASS?.trim())
+  );
+  const hasAuroraOAuth = Boolean(
+    process.env.CS_AURORA_CLIENT_ID?.trim() && process.env.CS_AURORA_CLIENT_SECRET?.trim()
+  );
 
-  if (!hasCreds) {
+  if (!hasSoapCreds && !hasAuroraOAuth) {
     return {
       ok: false,
       serviceHost: serviceUrl.host,
@@ -138,13 +144,28 @@ export async function testDirectScreenMeNowConnection(): Promise<ScreenMeNowConn
       wsdlReachable: false,
       notificationUrlConfigured,
       message:
-        'ScreenMeNow is locked (403). Add SMN_USER, SMN_PASS, and CS_BOID in Settings -> Secrets.',
+        'ScreenMeNow is locked (403). Add CS_AURORA_CLIENT_ID + CS_AURORA_CLIENT_SECRET (or SMN_USER + SMN_PASS) in Settings -> Secrets.',
       testedAt,
     };
   }
 
   const wsdl = await discoverClearStarWsdl(serviceUrl, 'SendRequestEmailWithNotification2');
   const wsdlReachable = Boolean(wsdl?.discoveredViaWsdl);
+
+  if (!hasSoapCreds && hasAuroraOAuth) {
+    return {
+      ok: true,
+      serviceHost: serviceUrl.host,
+      servicePath: serviceUrl.pathname,
+      dryRun,
+      boidConfigured,
+      wsdlReachable,
+      notificationUrlConfigured,
+      message:
+        'ScreenMeNow checkout launch links are ready via your Aurora Service Account. Add optional SMN_USER + SMN_PASS + CS_BOID only if you want direct SOAP email invites.',
+      testedAt,
+    };
+  }
 
   return {
     ok: wsdlReachable && boidConfigured,
@@ -163,8 +184,8 @@ export async function testDirectScreenMeNowConnection(): Promise<ScreenMeNowConn
 
 /**
  * Official ClearStar ScreenMeNow invite sender (`SendRequestEmailWithNotification2`).
- * - Always fails closed (403) when `SMN_USER` / `SMN_PASS` are unset.
- * - Defaults to `SMN_DRY_RUN=true` until live production approval.
+ * - Auto-unlocks checkout launch links via Aurora Service Account (`CS_AURORA_CLIENT_ID` + `CS_AURORA_CLIENT_SECRET`).
+ * - Uses `SMN_USER`/`SMN_PASS` (or falls back to `CS_AURORA_USER`/`CS_AURORA_PASS`) for live SOAP email invites.
  * - Forwards `firstName`, `lastName`, `email`, and `notificationUrl` directly to ClearStar
  *   and returns ONLY non-PII IDs + the 16-digit `profileNumber` through the Check Valve.
  */
@@ -195,8 +216,18 @@ export async function sendDirectScreenMeNowInvite(
   }
 
   const serviceUrl = getScreenMeNowServiceUrl();
-  const smnUser = process.env.SMN_USER!.trim();
-  const smnPass = process.env.SMN_PASS!.trim();
+  const smnUser = process.env.SMN_USER?.trim() || process.env.CS_AURORA_USER?.trim() || '';
+  const smnPass = process.env.SMN_PASS?.trim() || process.env.CS_AURORA_PASS?.trim() || '';
+  if (!smnUser || !smnPass) {
+    throw new FailClosedError({
+      status: 403,
+      code: 'SYSTEM_UNCONFIGURED',
+      system: 'screenmenow',
+      missingEnvVars: ['SMN_USER', 'SMN_PASS', 'CS_BOID'],
+      error:
+        'ScreenMeNow Checkout Links are ready now, while live SOAP email invites require SMN_USER, SMN_PASS, and CS_BOID in Settings -> Secrets.',
+    });
+  }
   const boid = (process.env.CS_BOID ?? '').trim();
   if (!boid) {
     throw new FailClosedError({

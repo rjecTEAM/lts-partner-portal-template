@@ -605,15 +605,27 @@ export function OrderStatusView({
               <Search className="w-4 h-4" />
               {lookupBusy === 'aurora' ? 'Checking…' : 'Check Live Status'}
             </button>
-            <button
-              type="button"
-              disabled={lookupBusy !== null}
-              onClick={handleWebCcfLookup}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <Barcode className="w-4 h-4" />
-              {lookupBusy === 'webccf' ? 'Loading…' : 'Get Clinic Barcode'}
-            </button>
+            {webccfStatus?.configured ? (
+              <button
+                type="button"
+                disabled={lookupBusy !== null}
+                onClick={handleWebCcfLookup}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Barcode className="w-4 h-4" />
+                {lookupBusy === 'webccf' ? 'Loading…' : 'Get Clinic Barcode'}
+              </button>
+            ) : (
+              <a
+                href={instanceConfig.webccfPortalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-ink-primary bg-surface border border-border-strong hover:bg-surface-muted rounded-md transition-colors whitespace-nowrap"
+              >
+                <ExternalLink className="w-4 h-4" />
+                WebCCF Portal
+              </a>
+            )}
           </div>
         </form>
 
@@ -782,6 +794,8 @@ export function OrderStatusView({
         error={lookupError}
         isPartnerAdmin={isPartnerAdmin}
         supportPhone={instanceConfig.supportPhone}
+        webccfConfigured={Boolean(webccfStatus?.configured)}
+        webccfPortalUrl={instanceConfig.webccfPortalUrl}
         onClose={() => setDrawerOpen(false)}
         onRefreshAurora={(p) => void runAuroraDetailLookup(p, true)}
         onFetchBarcode={(p) => void runWebCcfLookup(p, true)}

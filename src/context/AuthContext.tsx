@@ -40,6 +40,7 @@ const DEFAULT_INSTANCE_CONFIG: InstanceConfigSnapshot = {
   customerIdPrefix: 'SLLT_',
   applicantPortalUrl: 'https://www.screenmenow.com/',
   auroraB2bPortalUrl: 'https://gateway.clearstar.net/',
+  webccfPortalUrl: 'https://www.medicalreviewoffice.com/',
   stripeCustomerPortalConfigured: false,
   stripeConnectConfigured: false,
   upstreamTransport: 'unconfigured',

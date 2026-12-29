@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ClipboardList,
   CreditCard,
+  ExternalLink,
   LogOut,
   Menu,
   Send,
@@ -18,6 +19,7 @@ import { BillingLedgerView } from './components/BillingLedgerView';
 import { OrdersLauncherView } from './components/OrdersLauncherView';
 import { OrderStatusView } from './components/OrderStatusView';
 import { AdminTenantsView } from './components/AdminTenantsView';
+import { SelfOnboardingCard } from './components/SelfOnboardingCard';
 import { formatRole } from './shared/types';
 
 type WorkspaceView = 'billing' | 'orders' | 'status' | 'admin';
@@ -145,6 +147,22 @@ function WorkspaceShell() {
                 </button>
               );
             })}
+
+            {/* Side External Portal Shortcut: WebCCF / Medical Review Office (Separate Username) */}
+            <div className="pt-4 mt-4 border-t border-border-hairline/80 space-y-1">
+              <p className="px-3 text-[10px] font-mono uppercase tracking-wider text-ink-muted">
+                Separate Login Portal
+              </p>
+              <a
+                href={instanceConfig.webccfPortalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-ink-secondary hover:text-accent hover:bg-surface-muted/70 rounded-lg transition-colors"
+              >
+                <span className="truncate">WebCCF / MRO Portal</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
+            </div>
           </nav>
 
           <div className="p-4 border-t border-border-hairline bg-surface-muted/35 text-xs space-y-1">
@@ -191,7 +209,9 @@ function WorkspaceShell() {
             </button>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+            <SelfOnboardingCard onCompleted={() => handleNav('orders')} />
+
             {effectiveView === 'billing' && (
               <BillingLedgerView onNavigateToOrders={() => handleNav('orders')} />
             )}

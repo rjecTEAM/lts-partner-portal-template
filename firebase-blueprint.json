@@ -156,9 +156,24 @@
         "grantedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "grantedAt"]
+    },
+    "WorkspaceOwner": {
+      "title": "WorkspaceOwner",
+      "description": "Single-claim first-owner record enabling in-app Aurora self-onboarding without manual Firebase Console setup.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "accountType": { "type": "string", "enum": ["partner", "customer"] },
+        "customerId": { "type": "string", "maxLength": 40 },
+        "distributorId": { "type": "string", "maxLength": 40 },
+        "brandName": { "type": "string", "maxLength": 120 },
+        "onboardedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "accountType", "customerId", "distributorId", "onboardedAt"]
     }
   },
   "firestore": {
+    "/workspace/owner": { "schema": { "$ref": "WorkspaceOwner" } },
     "/admins/{uid}": { "schema": { "$ref": "AdminRecord" } },
     "/users/{uid}": { "schema": { "$ref": "UserProfile" } },
     "/customers/{customerId}": { "schema": { "$ref": "Customer" } },
