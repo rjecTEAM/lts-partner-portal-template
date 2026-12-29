@@ -130,6 +130,74 @@ async function callAzureGateway<T>(params: {
   return (await response.json()) as T;
 }
 
+export interface AzureHubPingResult {
+  ok: boolean;
+  host: string;
+  upstreamStatus?: number;
+  systems?: { aurora?: boolean; screenmenow?: boolean; webccf?: boolean };
+  message: string;
+  testedAt: string;
+}
+
+/**
+ * Live ping against `GET ${AZURE_MCP_GATEWAY_URL}/v1/health` with `Bearer ${AZURE_MCP_API_KEY}`.
+ */
+export async function pingAzureGateway(): Promise<AzureHubPingResult> {
+  const testedAt = new Date().toISOString();
+  const baseUrl = getAzureGatewayBaseUrl();
+  const apiKey = process.env.AZURE_MCP_API_KEY?.trim() ?? '';
+  const endpoint = new URL('/v1/health', baseUrl);
+  try {
+    const resp = await fetch(endpoint.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+        'X-LTS-Contract-Version': AZURE_GATEWAY_CONTRACT_VERSION,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        ok: false,
+        host: baseUrl.host,
+        upstreamStatus: resp.status,
+        message: `Azure MCP Hub (${baseUrl.host}) rejected AZURE_MCP_API_KEY (HTTP ${resp.status}).`,
+        testedAt,
+      };
+    }
+    if (!resp.ok) {
+      return {
+        ok: false,
+        host: baseUrl.host,
+        upstreamStatus: resp.status,
+        message: `Azure MCP Hub (${baseUrl.host}/v1/health) returned HTTP ${resp.status}.`,
+        testedAt,
+      };
+    }
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      systems?: { aurora?: boolean; screenmenow?: boolean; webccf?: boolean };
+    };
+    return {
+      ok: data.ok !== false,
+      host: baseUrl.host,
+      upstreamStatus: 200,
+      systems: data.systems,
+      message: `Live ping succeeded against Azure MCP Hub (${baseUrl.host}).`,
+      testedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      host: baseUrl.host,
+      upstreamStatus: 502,
+      message: err instanceof Error ? err.message : `Could not reach Azure MCP Hub (${baseUrl.host}).`,
+      testedAt,
+    };
+  }
+}
+
 export async function dispatchScreenMeNowLaunchUrl(params: {
   customerId: string;
   distributorId: string;

@@ -110,7 +110,7 @@ export function getInstanceConfigSnapshot(): InstanceConfigSnapshot {
       'https://gateway.clearstar.net/'
     ),
     webccfPortalUrl: getSafeExternalUrl(
-      envStr('WEBCCF_PORTAL_URL') || envStr('WEBCCF_BASE_URL'),
+      envStr('WEBCCF_PORTAL_URL'),
       'https://www.medicalreviewoffice.com/'
     ),
     stripeCustomerPortalConfigured: stripePortalConfigured,

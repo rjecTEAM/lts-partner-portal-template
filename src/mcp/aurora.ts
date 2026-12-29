@@ -149,7 +149,7 @@ function sanitizeGatewayPath(envKey: string, fallbackPath: string): string {
 
 function getAuroraGatewayBaseUrl(): URL {
   return validateAllowlistedHttpsUrl(
-    process.env.CS_GATEWAY_BASE_URL?.trim() || 'https://testgateway.clearstar.net',
+    process.env.CS_GATEWAY_BASE_URL?.trim() || 'https://gateway.clearstar.net',
     ['clearstar.net'],
     'ClearStar'
   );
