@@ -1,0 +1,97 @@
+{
+  "$schema": "https://modelcontextprotocol.io/schemas/mcp-manifest-v1.json",
+  "id": "screenmenow",
+  "name": "ClearStar ScreenMeNow Candidate Engagement MCP",
+  "version": "1.1.0",
+  "contractVersion": "2026-01",
+  "readOnly": false,
+  "failClosed": true,
+  "officialClearStarSpec": {
+    "protocol": "SOAP 1.1 (.asmx)",
+    "endpoints": {
+      "test": "https://testbgc.screenmenow.com/services/sendrequest.asmx",
+      "production": "https://www.screenmenow.com/services/sendrequest.asmx"
+    },
+    "method": "SendRequestEmailWithNotification2",
+    "requiredApplicantParams": ["firstname", "lastname", "email", "notificationUrl"],
+    "notificationWebhook": {
+      "path": "/api/webhooks/clearstar/notify",
+      "queryParams": ["prof_no", "custid", "status"],
+      "statusValues": ["In Progress", "Complete", "Cancelled"]
+    }
+  },
+  "piiCheckValve": {
+    "enabled": true,
+    "enforcedBy": "src/server/checkValve.ts",
+    "forwardOnlyFields": ["firstName", "lastName", "candidateEmail"],
+    "neverStoredInFirestore": true
+  },
+  "authentication": {
+    "upstreamSecrets": {
+      "directSoapMode": ["CS_BOID", "SMN_USER", "SMN_PASS", "SMN_SERVICE_URL", "SMN_DRY_RUN", "CLEARSTAR_NOTIFY_TOKEN"],
+      "azureGatewayMode": ["AZURE_MCP_GATEWAY_URL", "AZURE_MCP_API_KEY"]
+    }
+  },
+  "upstreamHandoffs": {
+    "consumesFrom": [
+      {
+        "sourceMcp": "aurora",
+        "tool": "aurora_list_services",
+        "keys": ["customerId", "distributorId", "serviceId"]
+      }
+    ],
+    "producesFor": [
+      {
+        "targetMcp": "aurora",
+        "tool": "aurora_get_profile_detail",
+        "keys": ["customerId", "profileNumber"]
+      },
+      {
+        "targetMcp": "webccf",
+        "tool": "webccf_barcode_lookup",
+        "keys": ["customerId", "profileNumber"]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "screenmenow_build_launch_url",
+      "httpEndpoint": "POST /api/mcp/screenmenow/launch-url",
+      "azureEndpoint": "POST /v1/screenmenow/launch-url",
+      "description": "Builds a validated ScreenMeNow checkout launch URL scoped to customerId + sServiceNo.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["serviceId"],
+        "properties": {
+          "customerId": { "type": "string", "pattern": "^[A-Z0-9]{2,10}_[A-Za-z0-9_\\-]{1,28}$" },
+          "serviceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]{1,40}$" },
+          "laneId": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["customerId", "distributorId", "serviceId", "laneId", "launchUrl", "dryRun"]
+    },
+    {
+      "name": "screenmenow_send_invite",
+      "clearStarMethod": "services/sendrequest.asmx -> SendRequestEmailWithNotification2",
+      "httpEndpoint": "POST /api/mcp/screenmenow/invite",
+      "azureEndpoint": "POST /v1/screenmenow/invite",
+      "description": "Forwards applicant firstName, lastName, email, and notificationUrl to ClearStar SendRequestEmailWithNotification2 and returns a sanitized 16-digit Profile #.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["serviceId", "firstName", "lastName", "candidateEmail"],
+        "properties": {
+          "customerId": { "type": "string", "pattern": "^[A-Z0-9]{2,10}_[A-Za-z0-9_\\-]{1,28}$" },
+          "serviceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]{1,40}$" },
+          "laneId": { "type": "string" },
+          "firstName": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "lastName": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "candidateEmail": { "type": "string", "format": "email", "maxLength": 254 },
+          "candidateLabel": { "type": "string", "maxLength": 80 }
+        },
+        "additionalProperties": false
+      },
+      "outputKeys": ["requestId", "profileNumber", "customerId", "distributorId", "serviceId", "laneId", "launchUrl", "status", "stage", "dryRun", "updatedAt"]
+    }
+  ]
+}

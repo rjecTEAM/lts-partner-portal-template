@@ -1,0 +1,6 @@
+{
+  "name": "White-Label Screening Partner & Billing Portal",
+  "description": "Dedicated per-customer billing & ordering portal and white-label screening partner template powered by ClearStar (ScreenMeNow, Aurora, WebCCF), Stripe billing & profit-share reconciliation, Firebase RBAC, and an Azure MCP Gateway contract.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
