@@ -25,6 +25,7 @@ export const ALLOWED_MCP_TOOLS = [
   'screenmenow_build_launch_url',
   'screenmenow_send_invite',
   'webccf_barcode_lookup',
+  'webccf_collection_sites',
 ] as const;
 
 export type McpToolName = (typeof ALLOWED_MCP_TOOLS)[number];

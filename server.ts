@@ -44,6 +44,7 @@ import {
 } from './src/mcp/aurora.ts';
 import {
   WebCcfBarcodeSchema,
+  WebCcfCollectionSitesSchema,
   testDirectWebCcfConnection,
 } from './src/mcp/webccf.ts';
 import {
@@ -57,6 +58,7 @@ import {
   dispatchScreenMeNowLaunchUrl,
   dispatchStripePortalSession,
   dispatchWebCcfBarcode,
+  dispatchWebCcfCollectionSites,
 } from './src/server/gatewayClient.ts';
 import {
   getDistributorId,
@@ -769,11 +771,42 @@ app.post(
       });
       const parsed = WebCcfBarcodeSchema.parse({
         profileNumber: rawBody.profileNumber,
+        registrationId: optionalTrimmedString(rawBody.registrationId),
         customerId: scope.customerId,
         distributorId: scope.distributorId,
       });
       const result = await dispatchWebCcfBarcode(parsed);
       res.json(result);
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+);
+
+app.post(
+  '/api/mcp/webccf/collection-sites',
+  requireHumanOrServiceAccountAuth,
+  async (req: Request, res: Response) => {
+    try {
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const scope = assertUnifiedMcpPermission({
+        req,
+        system: 'webccf',
+        tool: 'webccf_collection_sites',
+        requestedCustomerId: optionalTrimmedString(rawBody.customerId),
+        requireCustomerId: true,
+      });
+      const parsed = WebCcfCollectionSitesSchema.parse({
+        customerId: scope.customerId,
+        registrationId: rawBody.registrationId,
+        zipcode: rawBody.zipcode,
+        distance:
+          rawBody.distance === undefined || rawBody.distance === null || rawBody.distance === ''
+            ? undefined
+            : Number(rawBody.distance),
+      });
+      const sites = await dispatchWebCcfCollectionSites(parsed);
+      res.json({ customerId: scope.customerId, registrationId: parsed.registrationId, sites });
     } catch (err) {
       sendErrorResponse(res, err);
     }

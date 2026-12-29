@@ -439,6 +439,20 @@ export interface SanitizedBarcodeResult {
   updatedAt: string;
 }
 
+/** Valid ClearStar ClearMD Collection Sites distances (miles). */
+export const ALLOWED_COLLECTION_SITE_DISTANCES = [10, 20, 35, 50, 99] as const;
+export type CollectionSiteDistance = (typeof ALLOWED_COLLECTION_SITE_DISTANCES)[number];
+
+/** Sanitized non-PII ClearMD collection site row (requires an existing RegistrationId). */
+export interface SanitizedCollectionSite {
+  siteId: string;
+  name: string;
+  address: string;
+  distance: number;
+  inNetwork: boolean;
+  fee: string;
+}
+
 export interface BillingPortalSessionResponse {
   customerId: string;
   portalUrl: string;

@@ -1,7 +1,15 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CUSTOMER_ID_REGEX, PROFILE_NUMBER_REGEX } from '../shared/types.ts';
-import { dispatchWebCcfBarcode } from '../server/gatewayClient.ts';
+import {
+  ALLOWED_COLLECTION_SITE_DISTANCES,
+  CUSTOMER_ID_REGEX,
+  PROFILE_NUMBER_REGEX,
+  type CollectionSiteDistance,
+} from '../shared/types.ts';
+import {
+  dispatchWebCcfBarcode,
+  dispatchWebCcfCollectionSites,
+} from '../server/gatewayClient.ts';
 import { testDirectWebCcfConnection } from './webccf.ts';
 import { isAzureGatewayConfigured } from '../server/instanceConfig.ts';
 
@@ -12,14 +20,15 @@ export interface ScopedWebCcfMcpContext {
 }
 
 /**
- * Standalone @modelcontextprotocol/sdk Server for WebCCF / Medical Review Office.
- * Consumes `customerId` + 16-digit `profileNumber` from Aurora / ScreenMeNow and
- * returns ONLY the non-PII `RegistrationID` clinic barcode pass and expiry date.
+ * Standalone @modelcontextprotocol/sdk Server for ClearMD / WebCCF.
+ * Uses ClearStar's confirmed read-only `/Results/api/Results?registrationId=` endpoint,
+ * `/authorization/token` OAuth on `widget.webccf.com` / `testelb.webccf.com`, and
+ * existing-registration Collection Sites lookup.
  */
 export function createWebCcfMcpServer(scope: ScopedWebCcfMcpContext): McpServer {
   const server = new McpServer({
     name: 'clearstar-webccf-mcp',
-    version: '1.1.0',
+    version: '1.2.0',
   });
 
   const resolveCustomer = (requested?: string): string => {
@@ -41,17 +50,19 @@ export function createWebCcfMcpServer(scope: ScopedWebCcfMcpContext): McpServer 
 
   server.tool(
     'webccf_barcode_lookup',
-    'Fetches the sanitized WebCCF / Medical Review Office RegistrationID clinic barcode and expiration date for one 16-digit Profile #.',
+    'Calls ClearStar ClearMD read-only GET /Results/api/Results?registrationId= to return non-PII barcode status (unused/collected/expired) and expiration date.',
     {
       customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
       profileNumber: z.string().regex(PROFILE_NUMBER_REGEX),
+      registrationId: z.string().trim().max(64).optional(),
     },
-    async ({ customerId, profileNumber }) => {
+    async ({ customerId, profileNumber, registrationId }) => {
       const targetCustomer = resolveCustomer(customerId);
       const result = await dispatchWebCcfBarcode({
         customerId: targetCustomer,
         distributorId: scope.distributorId ?? '',
         profileNumber,
+        registrationId,
       });
       return {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -60,8 +71,37 @@ export function createWebCcfMcpServer(scope: ScopedWebCcfMcpContext): McpServer 
   );
 
   server.tool(
+    'webccf_collection_sites',
+    'Calls ClearMD GET /RegistrationService/api/v1/registrations/{RegistrationId}/collectionSites (requires an existing RegistrationId; distance must be 10, 20, 35, 50, or 99 miles).',
+    {
+      customerId: z.string().regex(CUSTOMER_ID_REGEX).optional(),
+      registrationId: z.string().trim().min(1).max(64),
+      zipcode: z.string().regex(/^\d{5}$/),
+      distance: z
+        .number()
+        .int()
+        .refine((d): d is CollectionSiteDistance =>
+          (ALLOWED_COLLECTION_SITE_DISTANCES as readonly number[]).includes(d)
+        )
+        .optional(),
+    },
+    async ({ customerId, registrationId, zipcode, distance }) => {
+      const targetCustomer = resolveCustomer(customerId);
+      const sites = await dispatchWebCcfCollectionSites({
+        customerId: targetCustomer,
+        registrationId,
+        zipcode,
+        distance: distance ?? 20,
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ registrationId, sites }, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
     'webccf_test_connection',
-    'Runs a zero-PII OAuth 2.0 handshake diagnostic against https://www.medicalreviewoffice.com (never returns secrets or tokens).',
+    'Runs a zero-PII OAuth 2.0 handshake diagnostic against /authorization/token (never returns secrets or tokens).',
     {},
     async () => {
       if (isAzureGatewayConfigured()) {

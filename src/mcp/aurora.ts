@@ -542,26 +542,80 @@ export async function testDirectAuroraConnection(
 }
 
 /**
+ * Official ClearStar Customer Gateway endpoint (verified live on gateway.clearstar.net):
+ * - Test:       https://testgateway.clearstar.net/CSGWCustomer/customer.asmx
+ * - Production: https://gateway.clearstar.net/CSGWCustomer/customer.asmx
+ */
+function getClearStarCustomerAsmxUrl(baseUrl: URL): string {
+  const path = sanitizeGatewayPath('CS_SOAP_CUSTOMER_PATH', '/CSGWCustomer/customer.asmx');
+  return new URL(path, baseUrl).toString();
+}
+
+/**
  * Aurora Level 1 (Read-Only): Account / BOID / Distributor -> Customer List.
- * Note: ClearStar SOAP Gateway's official docs pre-assign CustID per customer;
- * this list endpoint connects to OAuth/REST or Azure Hub when available.
+ * Uses ClearStar's live SOAP `CSGWCustomer/customer.asmx` (`GetCustomers`) when SOAP credentials
+ * are set (hydrating exact ClearStar Customer IDs and company names for portal headers),
+ * or falls back to configured OAuth REST path.
  */
 export async function listDirectAuroraCustomers(
   rawInput: AuroraListCustomersInput
 ): Promise<SanitizedAuroraCustomer[]> {
+  assertSystemConfigured('aurora');
   const input = AuroraListCustomersSchema.parse(rawInput);
-  const path = sanitizeGatewayPath('CS_AURORA_CUSTOMERS_PATH', '/api/v1/customers');
-  const { parsed } = await fetchDirectAuroraRest(path, {
-    distributorId: input.distributorId || undefined,
-    search: input.search || undefined,
-    limit: String(input.limit),
-  });
+  const baseUrl = getAuroraGatewayBaseUrl();
 
-  const rows = findArrayDeep(parsed, ['customers', 'customer', 'accounts', 'items', 'data']);
+  let parsed: unknown;
+  if (shouldUseSoapTransport()) {
+    const creds = resolveSoapCredentials();
+    const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
+    const customerNs =
+      process.env.CS_SOAP_CUSTOMER_NS?.trim() || 'http://clearstar.net/Gateway/Customer';
+
+    const soapResult = await invokeClearStarSoap({
+      asmxUrl: getClearStarCustomerAsmxUrl(baseUrl),
+      allowedHosts: ['clearstar.net'],
+      label: 'ClearStar Customer Gateway',
+      system: 'aurora',
+      operationName: 'GetCustomers',
+      fallbackNamespace: customerNs,
+      canonicalParams: {
+        username: creds.username,
+        password: creds.password,
+        boid: creds.boid,
+        extra: { sCreatedDate: '' },
+      },
+      defaultOrderedParams: [
+        ['sUserName', creds.username],
+        ['sPassword', creds.password],
+        ['iBOID', creds.boid],
+        ['sCreatedDate', ''],
+      ],
+      extraHeaders,
+    });
+    parsed = soapResult.parsed;
+  } else {
+    const path = sanitizeGatewayPath('CS_AURORA_CUSTOMERS_PATH', '/api/v1/customers');
+    const restResult = await fetchDirectAuroraRest(path, {
+      distributorId: input.distributorId || undefined,
+      search: input.search || undefined,
+      limit: String(input.limit),
+    });
+    parsed = restResult.parsed;
+  }
+
+  const rows = findArrayDeep(parsed, ['Customer', 'customers', 'customer', 'accounts', 'items', 'data']);
+  const searchLower = (input.search ?? '').trim().toLowerCase();
   return rows
-    .slice(0, input.limit)
     .map((row) => sanitizeAuroraCustomer(row))
-    .filter((row) => Boolean(row.customerId));
+    .filter((row) => {
+      if (!row.customerId) return false;
+      if (!searchLower) return true;
+      return (
+        row.customerId.toLowerCase().includes(searchLower) ||
+        row.name.toLowerCase().includes(searchLower)
+      );
+    })
+    .slice(0, input.limit);
 }
 
 /**
@@ -581,7 +635,7 @@ export async function listDirectAuroraServices(
     const creds = resolveSoapCredentials();
     const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
     const serviceNs =
-      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/Service';
+      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/wsService';
 
     const soapResult = await invokeClearStarSoap({
       asmxUrl: getClearStarServiceAsmxUrl(baseUrl),
@@ -639,7 +693,7 @@ export async function getDirectAuroraServiceDetail(
     const creds = resolveSoapCredentials();
     const extraHeaders = await resolveOptionalSoapOAuthHeaders(baseUrl);
     const serviceNs =
-      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/Service';
+      process.env.CS_SOAP_SERVICE_NS?.trim() || 'http://clearstar.net/Gateway/wsService';
 
     const soapResult = await invokeClearStarSoap({
       asmxUrl: getClearStarServiceAsmxUrl(baseUrl),

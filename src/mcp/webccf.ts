@@ -1,18 +1,22 @@
 import { z } from 'zod';
 import {
+  ALLOWED_COLLECTION_SITE_DISTANCES,
   CUSTOMER_ID_REGEX,
   DISTRIBUTOR_ID_REGEX,
   PROFILE_NUMBER_REGEX,
+  type CollectionSiteDistance,
   type SanitizedBarcodeResult,
+  type SanitizedCollectionSite,
 } from '../shared/types.ts';
 import { assertSystemConfigured, FailClosedError } from './errors.ts';
-import { sanitizeBarcodeResponse } from '../server/checkValve.ts';
+import { sanitizeBarcodeResponse, sanitizeCollectionSite } from '../server/checkValve.ts';
 import { invokeClearStarSoap, localXmlName } from '../server/clearstarSoap.ts';
 import { parseSafeXml, validateAllowlistedHttpsUrl } from '../server/xmlSafe.ts';
 
 export const WebCcfBarcodeSchema = z.object({
   profileNumber: z.string().regex(PROFILE_NUMBER_REGEX, 'Profile # must be exactly 16 digits.'),
   customerId: z.string().regex(CUSTOMER_ID_REGEX, 'Customer ID must match PREFIX_xxxxx format.'),
+  registrationId: z.string().trim().max(64).optional(),
   distributorId: z
     .string()
     .regex(DISTRIBUTOR_ID_REGEX)
@@ -20,7 +24,23 @@ export const WebCcfBarcodeSchema = z.object({
     .or(z.literal('')),
 });
 
+export const WebCcfCollectionSitesSchema = z.object({
+  customerId: z.string().regex(CUSTOMER_ID_REGEX, 'Customer ID must match PREFIX_xxxxx format.'),
+  registrationId: z.string().trim().min(1, 'Existing RegistrationId is required.').max(64),
+  zipcode: z.string().regex(/^\d{5}$/, 'Enter a 5-digit US ZIP code.'),
+  distance: z
+    .number()
+    .int()
+    .refine(
+      (d): d is CollectionSiteDistance =>
+        (ALLOWED_COLLECTION_SITE_DISTANCES as readonly number[]).includes(d),
+      'Distance must be 10, 20, 35, 50, or 99 miles.'
+    )
+    .default(20),
+});
+
 export type WebCcfBarcodeInput = z.infer<typeof WebCcfBarcodeSchema>;
+export type WebCcfCollectionSitesInput = z.infer<typeof WebCcfCollectionSitesSchema>;
 
 export interface WebCcfConnectionTestResult {
   ok: boolean;
@@ -34,7 +54,7 @@ export interface WebCcfConnectionTestResult {
   testedAt: string;
 }
 
-const WEBCCF_ALLOWED_HOSTS = ['medicalreviewoffice.com', 'webccf.com', 'clearstar.net'];
+const WEBCCF_ALLOWED_HOSTS = ['webccf.com', 'medicalreviewoffice.com', 'clearstar.net'];
 
 // Short-lived in-memory OAuth access token cache (never written to disk or Firestore)
 let cachedWebCcfToken: {
@@ -52,11 +72,16 @@ function sanitizePath(envKey: string, fallbackPath: string): string {
   return fallbackPath;
 }
 
+/**
+ * Official ClearStar ClearMD / WebCCF OAuth & REST API hosts:
+ * - Production: https://widget.webccf.com (Token: /authorization/token)
+ * - Sandbox:    https://testelb.webccf.com (Token: /authorization/token)
+ */
 function getWebCcfBaseUrl(): URL {
   return validateAllowlistedHttpsUrl(
-    process.env.WEBCCF_BASE_URL?.trim() || 'https://www.medicalreviewoffice.com',
+    process.env.WEBCCF_BASE_URL?.trim() || 'https://widget.webccf.com',
     WEBCCF_ALLOWED_HOSTS,
-    'WebCCF / Medical Review Office'
+    'WebCCF / ClearMD'
   );
 }
 
@@ -65,7 +90,7 @@ function getWebCcfTokenUrl(baseUrl: URL): URL {
   if (override) {
     return validateAllowlistedHttpsUrl(override, WEBCCF_ALLOWED_HOSTS, 'WebCCF OAuth');
   }
-  const tokenPath = sanitizePath('WEBCCF_TOKEN_PATH', '/oauth/token');
+  const tokenPath = sanitizePath('WEBCCF_TOKEN_PATH', '/authorization/token');
   return new URL(tokenPath, baseUrl);
 }
 
@@ -97,8 +122,24 @@ function findFieldDeep(obj: unknown, candidates: string[]): string | undefined {
   return undefined;
 }
 
+function findArrayDeep(obj: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(obj)) {
+    return obj.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+  }
+  if (!obj || typeof obj !== 'object') return [];
+  const rec = obj as Record<string, unknown>;
+  for (const key of ['collectionSites', 'sites', 'items', 'data', 'results']) {
+    const v = rec[key];
+    if (Array.isArray(v)) {
+      return v.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    }
+  }
+  return [];
+}
+
 /**
- * Exchanges WebCCF / Medical Review Office OAuth 2.0 `ClientID` + `ClientSecret`
+ * Exchanges ClearStar ClearMD / WebCCF OAuth 2.0 `client_id` + `client_secret`
+ * at `https://widget.webccf.com/authorization/token` (or sandbox `testelb.webccf.com`)
  * for a short-lived Bearer token cached only in server memory.
  */
 async function acquireWebCcfOAuthToken(
@@ -154,7 +195,7 @@ async function acquireWebCcfOAuthToken(
       status: 403,
       code: 'UPSTREAM_ERROR',
       system: 'webccf',
-      error: `WebCCF / Medical Review Office OAuth rejected the configured ClientID/ClientSecret (HTTP ${tokenResp.status}).`,
+      error: `ClearMD / WebCCF OAuth rejected the configured client_id/client_secret (HTTP ${tokenResp.status}).`,
     });
   }
 
@@ -164,7 +205,7 @@ async function acquireWebCcfOAuthToken(
       status: 502,
       code: 'UPSTREAM_ERROR',
       system: 'webccf',
-      error: `WebCCF OAuth endpoint (${tokenUrl.host}${tokenUrl.pathname}) returned HTTP ${tokenResp.status}. Verify WEBCCF_TOKEN_PATH or WEBCCF_TOKEN_URL.`,
+      error: `ClearMD / WebCCF OAuth endpoint (${tokenUrl.host}${tokenUrl.pathname}) returned HTTP ${tokenResp.status}.`,
     });
   }
 
@@ -179,7 +220,7 @@ async function acquireWebCcfOAuthToken(
       status: 502,
       code: 'UPSTREAM_ERROR',
       system: 'webccf',
-      error: 'WebCCF OAuth response did not include an access_token.',
+      error: 'ClearMD / WebCCF OAuth response did not include an access_token.',
     });
   }
 
@@ -196,8 +237,8 @@ async function acquireWebCcfOAuthToken(
 }
 
 /**
- * Safe zero-PII diagnostic test verifying WebCCF / Medical Review Office OAuth handshake
- * without returning any secret or access token.
+ * Safe zero-PII diagnostic test verifying ClearMD / WebCCF OAuth token handshake
+ * against `widget.webccf.com/authorization/token` (or sandbox `testelb.webccf.com`).
  */
 export async function testDirectWebCcfConnection(): Promise<WebCcfConnectionTestResult> {
   const testedAt = new Date().toISOString();
@@ -214,7 +255,7 @@ export async function testDirectWebCcfConnection(): Promise<WebCcfConnectionTest
       tokenEndpointPath: tokenUrl.pathname,
       tokenAcquired: false,
       message:
-        'WebCCF is locked (403). Add WEBCCF_CLIENT_ID and WEBCCF_CLIENT_SECRET in Settings -> Secrets.',
+        'WebCCF API is optional (use sidebar WebCCF Portal link, or add WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET in Settings -> Secrets).',
       testedAt,
     };
   }
@@ -237,7 +278,7 @@ export async function testDirectWebCcfConnection(): Promise<WebCcfConnectionTest
         tokenAcquired: true,
         expiresInSeconds,
         upstreamStatus: 200,
-        message: `WebCCF OAuth Bearer token acquired from ${baseUrl.host}${tokenUrl.pathname} (expires in ${expiresInSeconds}s).`,
+        message: `ClearMD / WebCCF OAuth token acquired from ${baseUrl.host}${tokenUrl.pathname} (expires in ${expiresInSeconds}s).`,
         testedAt,
       };
     } catch (err) {
@@ -248,7 +289,7 @@ export async function testDirectWebCcfConnection(): Promise<WebCcfConnectionTest
         tokenEndpointPath: tokenUrl.pathname,
         tokenAcquired: false,
         upstreamStatus: err instanceof FailClosedError ? err.payload.status : 502,
-        message: err instanceof Error ? err.message : 'WebCCF OAuth handshake failed.',
+        message: err instanceof Error ? err.message : 'ClearMD / WebCCF OAuth handshake failed.',
         testedAt,
       };
     }
@@ -260,17 +301,17 @@ export async function testDirectWebCcfConnection(): Promise<WebCcfConnectionTest
     baseHost: baseUrl.host,
     tokenEndpointPath: '(SOAP credentials only)',
     tokenAcquired: false,
-    message: 'WebCCF SOAP credentials are configured. Add WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET for OAuth 2.0 mode.',
+    message: 'WebCCF SOAP credentials present. Prefer ClearMD OAuth (WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET).',
     testedAt,
   };
 }
 
 /**
- * Isolated WebCCF / Medical Review Office MCP Module (RegistrationID Clinic Barcode Only).
- * - Connects directly to `https://www.medicalreviewoffice.com` (or allowlisted `webccf.com` / `clearstar.net`).
- * - Works out-of-the-box with ONLY `WEBCCF_CLIENT_ID` + `WEBCCF_CLIENT_SECRET` (OAuth 2.0),
- *   and also supports optional SOAP `GetRegistrationBarcode` when `WEBCCF_SOAP_USER` + `WEBCCF_SOAP_PASS` are set.
- * - Strictly strips all donor PII, SSN, DOB, addresses, and lab/medical results via `sanitizeBarcodeResponse()`.
+ * Isolated ClearMD / WebCCF Read-Only Results & Barcode Lookup.
+ * - Uses ClearStar's confirmed always-read-only endpoint:
+ *   `GET /Results/api/Results?registrationId=<id>` (verifies unused / collected / expired status)
+ *   OR optional SOAP `GetRegistrationBarcode` when `WEBCCF_SOAP_USER` + `WEBCCF_SOAP_PASS` are configured.
+ * - Strictly strips all donor PII, SSN, DOB, addresses, and lab/MRO medical results via `sanitizeBarcodeResponse()`.
  */
 export async function lookupDirectWebCcfBarcode(
   rawInput: WebCcfBarcodeInput
@@ -298,7 +339,7 @@ export async function lookupDirectWebCcfBarcode(
     const soapResult = await invokeClearStarSoap({
       asmxUrl: new URL(soapPath, baseUrl).toString(),
       allowedHosts: WEBCCF_ALLOWED_HOSTS,
-      label: 'WebCCF / Medical Review Office',
+      label: 'ClearMD / WebCCF',
       system: 'webccf',
       operationName: 'GetRegistrationBarcode',
       fallbackNamespace: soapNs,
@@ -319,19 +360,17 @@ export async function lookupDirectWebCcfBarcode(
     });
     parsed = soapResult.parsed;
   } else {
-    // OAuth 2.0 direct REST lookup on medicalreviewoffice.com / webccf.com
-    const barcodePath = sanitizePath('WEBCCF_BARCODE_PATH', '/api/v1/registrations/barcode');
-    const endpoint = new URL(barcodePath, baseUrl);
-    endpoint.searchParams.set('customerId', input.customerId);
-    endpoint.searchParams.set('profileNumber', input.profileNumber);
-    if (boid) endpoint.searchParams.set('boid', boid);
+    // Official ClearStar ClearMD Read-Only Results API: GET /Results/api/Results?registrationId=
+    const resultsPath = sanitizePath('WEBCCF_RESULTS_PATH', '/Results/api/Results');
+    const endpoint = new URL(resultsPath, baseUrl);
+    const lookupKey = input.registrationId?.trim() || input.profileNumber;
+    endpoint.searchParams.set('registrationId', lookupKey);
 
     const resp = await fetch(endpoint.toString(), {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json, text/xml',
-        ...(boid ? { 'X-ClearStar-BOID': boid } : {}),
       },
       signal: AbortSignal.timeout(15_000),
     });
@@ -342,7 +381,7 @@ export async function lookupDirectWebCcfBarcode(
         status: 403,
         code: 'UPSTREAM_ERROR',
         system: 'webccf',
-        error: 'WebCCF / Medical Review Office rejected the OAuth Bearer token (403).',
+        error: 'ClearMD / WebCCF rejected the OAuth Bearer token (403).',
       });
     }
 
@@ -351,7 +390,7 @@ export async function lookupDirectWebCcfBarcode(
         status: 502,
         code: 'UPSTREAM_ERROR',
         system: 'webccf',
-        error: `WebCCF barcode endpoint (${endpoint.pathname}) returned HTTP ${resp.status}. Verify WEBCCF_BARCODE_PATH if your MRO tenant uses a custom path.`,
+        error: `ClearMD Results API (${endpoint.pathname}) returned HTTP ${resp.status}.`,
       });
     }
 
@@ -369,13 +408,15 @@ export async function lookupDirectWebCcfBarcode(
       'barcodeNumber',
       'ccfNumber',
       'donorPassId',
-    ]) ?? '';
+    ]) ??
+    input.registrationId ??
+    '';
   const statusVal =
-    findFieldDeep(parsed, ['status', 'orderStatus', 'registrationStatus', 'state']) ??
+    findFieldDeep(parsed, ['status', 'orderStatus', 'registrationStatus', 'collectionStatus', 'state']) ??
     'pending_collection';
   const stageVal =
-    findFieldDeep(parsed, ['stage', 'milestone', 'statusDescription']) ??
-    'Clinic registration barcode retrieved';
+    findFieldDeep(parsed, ['stage', 'milestone', 'statusDescription', 'collectionStatus']) ??
+    'ClearMD read-only status retrieved';
   const expiresAt =
     findFieldDeep(parsed, ['expiresAt', 'expirationDate', 'expiryDate', 'expiry']) ?? '';
 
@@ -387,6 +428,63 @@ export async function lookupDirectWebCcfBarcode(
     status: statusVal,
     stage: stageVal,
     expiresAt,
-    dryRun: false,
+    dryRun: baseUrl.hostname.includes('testelb'),
   });
+}
+
+/**
+ * Official ClearStar ClearMD Collection Sites Lookup (requires an existing RegistrationId):
+ * `GET /RegistrationService/api/v1/registrations/{RegistrationId}/collectionSites?zipcode=&distance=`
+ * Valid distances strictly: 10, 20, 35, 50, or 99 miles.
+ */
+export async function lookupDirectWebCcfCollectionSites(
+  rawInput: WebCcfCollectionSitesInput
+): Promise<SanitizedCollectionSite[]> {
+  assertSystemConfigured('webccf');
+  const input = WebCcfCollectionSitesSchema.parse(rawInput);
+  const baseUrl = getWebCcfBaseUrl();
+  const { accessToken } = await acquireWebCcfOAuthToken(baseUrl);
+
+  const safeRegId = encodeURIComponent(input.registrationId);
+  const endpoint = new URL(
+    `/RegistrationService/api/v1/registrations/${safeRegId}/collectionSites`,
+    baseUrl
+  );
+  endpoint.searchParams.set('zipcode', input.zipcode);
+  endpoint.searchParams.set('distance', String(input.distance));
+
+  const resp = await fetch(endpoint.toString(), {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (resp.status === 401 || resp.status === 403) {
+    cachedWebCcfToken = null;
+    throw new FailClosedError({
+      status: 403,
+      code: 'UPSTREAM_ERROR',
+      system: 'webccf',
+      error: 'ClearMD Collection Sites API rejected the OAuth Bearer token (403).',
+    });
+  }
+
+  if (!resp.ok) {
+    throw new FailClosedError({
+      status: 502,
+      code: 'UPSTREAM_ERROR',
+      system: 'webccf',
+      error: `ClearMD Collection Sites API returned HTTP ${resp.status}.`,
+    });
+  }
+
+  const parsed = (await resp.json()) as unknown;
+  const rows = findArrayDeep(parsed);
+  return rows
+    .slice(0, 50)
+    .map((r) => sanitizeCollectionSite(r))
+    .filter((s): s is SanitizedCollectionSite => s !== null);
 }

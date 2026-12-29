@@ -16,6 +16,7 @@ import {
   type SanitizedAuroraProfileSummary,
   type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
+  type SanitizedCollectionSite,
   type SanitizedInviteResult,
   type SanitizedOrderStatus,
   type SanitizedServiceFieldDefinition,
@@ -42,10 +43,10 @@ function normalizeStatus(raw: unknown): OrderStatus {
   const val = cleanString(raw, 40).toLowerCase();
   if (val.includes('archive')) return 'archived';
   if (val.includes('complete') || val === 'closed' || val === 'done') return 'completed';
-  if (val.includes('cancel') || val.includes('void')) return 'cancelled';
+  if (val.includes('cancel') || val.includes('void') || val.includes('expir')) return 'cancelled';
   if (val.includes('dry')) return 'dry_run_queued';
   if (val.includes('invite') || val.includes('sent')) return 'invite_sent';
-  if (val.includes('collect') || val.includes('register') || val.includes('barcode')) {
+  if (val.includes('collect') || val.includes('register') || val.includes('barcode') || val.includes('unused')) {
     return 'pending_collection';
   }
   if (val.includes('progress') || val.includes('active') || val.includes('open') || val.includes('pending')) {
@@ -129,19 +130,55 @@ export function sanitizeInviteResponse(input: {
 }
 
 /**
- * One-Way Check Valve (Aurora Level 1):
- * Projects only non-PII organization identifiers for customer account lists.
+ * One-Way Check Valve (Aurora Level 1 — ClearStar CSGWCustomer GetCustomers / GetCustomerDetail):
+ * Projects only non-PII organization identifiers for customer account lists & portal headers.
  */
 export function sanitizeAuroraCustomer(raw: Record<string, unknown>): SanitizedAuroraCustomer {
+  const cid = cleanString(
+    raw.sCustID ?? raw.CustID ?? raw.customerId ?? raw.custId,
+    FIELD_LIMITS.customerId
+  );
   return {
-    customerId: cleanString(raw.customerId ?? raw.custId ?? raw.sCustID, FIELD_LIMITS.customerId),
-    distributorId: cleanString(raw.distributorId ?? raw.distributor, FIELD_LIMITS.distributorId),
+    customerId: cid,
+    distributorId: cleanString(
+      raw.distributorId ?? raw.distributor ?? raw.sParentCustID,
+      FIELD_LIMITS.distributorId
+    ),
     name:
-      cleanString(raw.name ?? raw.companyName ?? raw.customerName, FIELD_LIMITS.customerName) ||
-      cleanString(raw.customerId ?? raw.custId ?? raw.sCustID, FIELD_LIMITS.customerId),
+      cleanString(
+        raw.sCustName ?? raw.sCompanyName ?? raw.CustName ?? raw.name ?? raw.companyName ?? raw.customerName,
+        FIELD_LIMITS.customerName
+      ) || cid,
     billingMode: normalizeBillingMode(raw.billingMode),
-    defaultServiceId: cleanString(raw.defaultServiceId ?? raw.serviceId ?? raw.sServiceNo, FIELD_LIMITS.serviceId),
-    active: raw.active !== false,
+    defaultServiceId: cleanString(
+      raw.defaultServiceId ?? raw.serviceId ?? raw.sServiceNo,
+      FIELD_LIMITS.serviceId
+    ),
+    active: raw.active !== false && raw.bActive !== 'false' && raw.bSuspended !== 'true',
+  };
+}
+
+/**
+ * One-Way Check Valve (ClearMD Collection Sites):
+ * Projects strictly clinic siteId, name, address, distance, inNetwork, and fee.
+ */
+export function sanitizeCollectionSite(raw: Record<string, unknown>): SanitizedCollectionSite | null {
+  const siteId = cleanString(raw.siteId ?? raw.SiteId ?? raw.id, 64);
+  const address = cleanString(raw.address ?? raw.Address ?? raw.fullAddress, 200);
+  if (!siteId && !address) return null;
+  const distNum = Number(raw.distance ?? raw.Distance ?? 0);
+  const rawInNetwork = raw.inNetwork ?? raw.InNetwork ?? raw.isInNetwork;
+  const inNetwork =
+    typeof rawInNetwork === 'string'
+      ? rawInNetwork.trim().toLowerCase() !== 'false' && rawInNetwork.trim() !== '0'
+      : rawInNetwork !== false;
+  return {
+    siteId: siteId || 'SITE',
+    name: cleanString(raw.name ?? raw.siteName ?? raw.SiteName, 120) || address || siteId,
+    address,
+    distance: Number.isFinite(distNum) ? Math.max(0, Math.round(distNum * 10) / 10) : 0,
+    inNetwork,
+    fee: cleanString(raw.fee ?? raw.Fee ?? '', 32),
   };
 }
 

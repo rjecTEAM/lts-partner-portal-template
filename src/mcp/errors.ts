@@ -148,7 +148,7 @@ export function getWebCcfStatus(): SystemLockStatus {
       : ['Optional: use sidebar WebCCF Portal link, or add WEBCCF_CLIENT_ID + WEBCCF_CLIENT_SECRET'],
     baseUrlHost: getSafeHost(
       process.env.WEBCCF_BASE_URL,
-      'https://www.medicalreviewoffice.com'
+      'https://widget.webccf.com'
     ),
     readOnly: true,
     transport,

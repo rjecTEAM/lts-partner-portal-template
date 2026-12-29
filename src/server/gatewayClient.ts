@@ -10,6 +10,7 @@ import {
   type SanitizedAuroraServiceDetail,
   type SanitizedAuroraServicePackage,
   type SanitizedBarcodeResult,
+  type SanitizedCollectionSite,
   type SanitizedInviteResult,
   type SanitizedOrderStatus,
   type ServiceLaneId,
@@ -32,7 +33,12 @@ import {
   type AuroraLookupInput,
   type AuroraServiceDetailInput,
 } from '../mcp/aurora.ts';
-import { lookupDirectWebCcfBarcode, type WebCcfBarcodeInput } from '../mcp/webccf.ts';
+import {
+  lookupDirectWebCcfBarcode,
+  lookupDirectWebCcfCollectionSites,
+  type WebCcfBarcodeInput,
+  type WebCcfCollectionSitesInput,
+} from '../mcp/webccf.ts';
 import {
   sanitizeAuroraCustomer,
   sanitizeAuroraProfileSummary,
@@ -40,6 +46,7 @@ import {
   sanitizeAuroraServicePackage,
   sanitizeBarcodeResponse,
   sanitizeBillingStatementRow,
+  sanitizeCollectionSite,
   sanitizeCommissionLedgerRow,
   sanitizeInviteResponse,
   sanitizeOrderStatus,
@@ -382,6 +389,7 @@ export async function dispatchWebCcfBarcode(
         customerId: input.customerId,
         distributorId: input.distributorId ?? '',
         profileNumber: input.profileNumber,
+        registrationId: input.registrationId,
       },
     });
 
@@ -398,6 +406,31 @@ export async function dispatchWebCcfBarcode(
   }
 
   return lookupDirectWebCcfBarcode(input);
+}
+
+export async function dispatchWebCcfCollectionSites(
+  input: WebCcfCollectionSitesInput
+): Promise<SanitizedCollectionSite[]> {
+  if (isAzureGatewayConfigured()) {
+    const raw = await callAzureGateway<{ sites?: Array<Record<string, unknown>> }>({
+      path: '/v1/webccf/collection-sites',
+      system: 'webccf',
+      customerId: input.customerId,
+      distributorId: '',
+      body: {
+        customerId: input.customerId,
+        registrationId: input.registrationId,
+        zipcode: input.zipcode,
+        distance: input.distance,
+      },
+    });
+    return Array.isArray(raw.sites)
+      ? raw.sites
+          .map((s) => sanitizeCollectionSite(s))
+          .filter((s): s is SanitizedCollectionSite => s !== null)
+      : [];
+  }
+  return lookupDirectWebCcfCollectionSites(input);
 }
 
 /**
